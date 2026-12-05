@@ -115,7 +115,7 @@ def _is_price(value) -> bool:
         number = Decimal(value or '')
     except ArithmeticError:
         return False
-    return number.is_finite() and number >= 0
+    return number.is_finite() and number > 0
 
 
 def _without_session(url: str) -> str:
@@ -162,21 +162,22 @@ def _same_page(declared, url) -> bool:
     return own.path == page.path and all(query.get(k, v) == v for k, v in parse_qsl(own.query))
 
 
-def _owners(items, url, lone):
+def _owners(items, pages):
     """Page product among (node, declared url, priced product or None); unpriced items compete.
-    A missing url proves nothing; `lone` lets a page's single Product item go without identity."""
-    matched = [i for i in items if i[1] and _same_page(i[1], url)]
+    Identity is the requested or canonical url, else mainEntity; being alone proves nothing."""
+    matched = [i for i in items if i[1] and any(_same_page(i[1], page) for page in pages)]
     if len(matched) != 1:
         matched = [i for i in items if 'mainEntity' in str(i[0].get('itemprop') or '').split()]
     if len(matched) != 1:
-        matched = items if lone and len(items) == 1 else []
+        matched = []
     return [product for _, _, product in matched if product]
 
 
-def extract_microdata_products(soup, url, issues, lone) -> list[dict]:
+def extract_microdata_products(soup, url, issues) -> list[dict]:
     found = [(node, _properties(node)) for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
     items = [(node, _declared_url(owned, url), _product(owned, url)) for node, owned in found]
-    owners = _owners(items, url, lone)
+    canonical = soup.select_one('link[rel~="canonical"][href]')
+    owners = _owners(items, (url, _join(url, canonical['href'])) if canonical else (url,))
     if not owners and any(product for _, _, product in items):
         issues.append({'code': 'ambiguous_microdata',
                        'message': 'No priced microdata product is identified as this page'})

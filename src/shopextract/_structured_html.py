@@ -101,8 +101,7 @@ def extract_structured_products(html,url,*,include_categories=False,max_nodes=25
     # Microdata carries its own price, so it precedes Open Graph; its ambiguity
     # is reported only when no other source identifies the page product.
     microdata_issues=[]
-    rival=any(map(has_product_evidence,og)) or bool(_sfra_products(soup,url,[]))
-    if not products:products=extract_microdata_products(soup,url,microdata_issues,lone=not rival)
+    if not products:products=extract_microdata_products(soup,url,microdata_issues)
     if not products:products=[p for p in og if has_product_evidence(p)]
     if not products:products=_sfra_products(soup,url,issues)
     if not products:issues.extend(microdata_issues)

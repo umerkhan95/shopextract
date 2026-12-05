@@ -118,7 +118,7 @@ OG = ('<meta property="og:type" content="product"><meta property="og:title" cont
       '<meta property="product:price:amount" content="43.49">')
 
 
-@pytest.mark.parametrize('price', ['43,49 €', '43,49', 'NaN', 'Infinity', '-1'])
+@pytest.mark.parametrize('price', ['43,49 €', '43,49', 'NaN', 'Infinity', '-1', '0', '0.00'])
 def test_unparseable_price_does_not_override_open_graph(price):
     result = parse(page(product(price=price), OG))
     assert normalized(result.products[0]).price == Decimal('43.49')
@@ -165,7 +165,8 @@ def test_unrecognised_availability_is_not_an_observation():
 
 
 @pytest.mark.parametrize('bad', [
-    product(url='http://[bad'),
+    product(url='http://[bad', attrs='itemprop="mainEntity"'),
+    '<link rel="canonical" href="http://[bad">' + product(),
     product(extra='<img itemprop="image" src="http://[bad">'),
     product() + '<div itemscope itemtype="http://[bad"></div>',
 ])
@@ -196,7 +197,8 @@ def test_unidentified_lone_item_yields_to_another_source():
     result = parse(page(carousel, OG))
     assert normalized(result.products[0]).price == Decimal('43.49')
     assert result.products[0]['og:title'] == 'OG title' and result.diagnostics == []
-    assert parse(page(carousel)).products[0]['name'] == 'Carousel Steamer'
+    alone = parse(page(carousel))
+    assert alone.products == [] and [d['code'] for d in alone.diagnostics] == ['ambiguous_microdata']
 
 
 def test_item_list_tile_is_not_the_page_product():
@@ -253,7 +255,9 @@ SOURCES = {
 CANDIDATES = {
     'url match': product('Microdata'),
     'main entity': product('Microdata', url='/alias.html', attrs='itemprop="mainEntity"'),
+    'canonical match': '<link rel="canonical" href="/alias.html">' + product('Microdata', url='/alias.html'),
     'lone item naming another url': product('Microdata', url='/other.9.html'),
+    'lone item without url': product('Microdata', url=''),
 }
 OTHER_WINNER = {'priceless Open Graph product': 'OG title', 'priced Open Graph product': 'OG title',
                 'SFRA view': 'SFRA Iron'}
@@ -263,9 +267,30 @@ OTHER_WINNER = {'priceless Open Graph product': 'OG title', 'priced Open Graph p
 @pytest.mark.parametrize('candidate', CANDIDATES)
 def test_source_precedence(candidate, source):
     """Only an identified microdata item may displace another product source."""
-    expected = 'Microdata'
-    if candidate == 'lone item naming another url':
-        expected = OTHER_WINNER.get(source, 'Microdata')
+    expected = ['Microdata']
+    if candidate.startswith('lone item'):
+        expected = [OTHER_WINNER[source]] if source in OTHER_WINNER else []
     html = SOURCES[source] + page(CANDIDATES[candidate])
     result = parse(html)
-    assert [p.get('name') or p.get('og:title') for p in result.products] == [expected]
+    assert [p.get('name') or p.get('og:title') for p in result.products] == expected
+
+
+TILE = product('Carousel Steamer', url='/other.9.html', price='9.99')
+
+
+def test_incomplete_sfra_view_is_not_replaced_by_a_tile():
+    view = '<div class="product-detail" data-pid="123"><h1 class="product-name">SFRA Iron</h1></div>'
+    result = parse(view + page(TILE))
+    assert result.products == []
+    assert 'sfra_product_incomplete' in [d['code'] for d in result.diagnostics]
+
+
+@pytest.mark.parametrize('declared', [
+    '{"@type":"Product","name":"LD Iron","offers":{"@type":"Offer","price":"50.00"}}',
+    '{"@type":"Product","name":"LD Iron"}',
+    '{"@type":"Product","offers":{"@type":"Offer","price":"50.00"}}',
+    '{"@type":"Product","name":"LD Iron",',
+])
+def test_tile_is_not_returned_beside_a_declared_json_ld_product(declared):
+    result = parse(page(TILE, f'<script type="application/ld+json">{declared}</script>'))
+    assert 'Carousel Steamer' not in [p.get('name') for p in result.products]
