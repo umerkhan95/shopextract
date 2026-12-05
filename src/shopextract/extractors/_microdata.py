@@ -14,9 +14,7 @@ _TEXT_FIELDS = ('name', 'description', 'sku', 'mpn', 'productID',
 _OFFER_FIELDS = ('price', 'priceCurrency', 'availability', 'itemCondition')
 _SESSION_PARAMETERS = frozenset({'force_sid', 'sid', 'phpsessid', 'jsessionid'})
 _VALUE_ATTRIBUTE = {'meta': 'content', 'a': 'href', 'link': 'href', 'area': 'href',
-                    'iframe': 'src', 'embed': 'src', 'source': 'src', 'audio': 'src',
-                    'video': 'src', 'object': 'data', 'data': 'value', 'meter': 'value',
-                    'time': 'datetime'}
+                    'data': 'value', 'meter': 'value', 'time': 'datetime'}
 # Visible or schema.org availability, keyed without spaces; unknown text stays unstated.
 _AVAILABILITY = {name.lower(): name for name in (
     'InStock OutOfStock SoldOut PreOrder PreSale BackOrder Discontinued LimitedAvailability '
@@ -126,11 +124,9 @@ def _is_price(value) -> bool:
 
 def _without_session(url: str) -> str:
     parts = urlsplit(url)
-    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
-             if k.lower() not in _SESSION_PARAMETERS]
-    if len(query) == len(parse_qsl(parts.query, keep_blank_values=True)):
-        return url
-    return urlunsplit(parts._replace(query=urlencode(query)))
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    query = [(k, v) for k, v in pairs if k.lower() not in _SESSION_PARAMETERS]
+    return url if len(query) == len(pairs) else urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def _is_candidate(node) -> bool:
@@ -144,8 +140,7 @@ def _declared_url(properties, url) -> str:
     return _join(url, own) if (own := _first(properties, 'url')) else ''
 
 
-def _product(node, url) -> dict | None:
-    properties = _properties(node)
+def _product(properties, url) -> dict | None:
     name, offers = _first(properties, 'name'), _offers(properties)
     if not name or not offers:
         return None
@@ -177,8 +172,8 @@ def _owners(items, url):
 
 
 def extract_microdata_products(soup, url, issues) -> list[dict]:
-    items = [(node, _declared_url(_properties(node), url), _product(node, url))
-             for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
+    found = [(node, _properties(node)) for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
+    items = [(node, _declared_url(owned, url), _product(owned, url)) for node, owned in found]
     owners = _owners(items, url)
     if not owners and any(product for _, _, product in items):
         issues.append({'code': 'ambiguous_microdata',
