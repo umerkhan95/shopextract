@@ -191,7 +191,7 @@ async def test_ambiguous_microdata_still_reaches_the_browser(monkeypatch):
     assert result.complete and result.products == [{'name': 'Rendered'}]
 
 
-def test_unidentified_lone_item_yields_to_a_priced_source():
+def test_unidentified_lone_item_yields_to_another_source():
     carousel = product('Carousel Steamer', url='https://shop.example/other.9.html', price='9.99')
     result = parse(page(carousel, OG))
     assert normalized(result.products[0]).price == Decimal('43.49')
@@ -240,3 +240,32 @@ def test_native_tool_parser_returns_the_microdata_product():
                           'observed_at': '2026-12-05T00:00:00+00:00'})
     assert len(result['products']) == 1
     assert 'One Temperature Iron' in str(result['products'][0])
+
+
+SOURCES = {
+    'nothing': '',
+    'priceless Open Graph product': '<meta property="og:type" content="product"><meta property="og:title" content="OG title">',
+    'priced Open Graph product': OG,
+    'Open Graph website': '<meta property="og:type" content="website"><meta property="og:title" content="Shop">',
+    'SFRA view': ('<div class="product-detail" data-pid="123"><h1 class="product-name">SFRA Iron</h1>'
+                  '<div class="prices"><span class="sales"><span class="value" content="50.00"></span></span></div></div>'),
+}
+CANDIDATES = {
+    'url match': product('Microdata'),
+    'main entity': product('Microdata', url='/alias.html', attrs='itemprop="mainEntity"'),
+    'lone item naming another url': product('Microdata', url='/other.9.html'),
+}
+OTHER_WINNER = {'priceless Open Graph product': 'OG title', 'priced Open Graph product': 'OG title',
+                'SFRA view': 'SFRA Iron'}
+
+
+@pytest.mark.parametrize('source', SOURCES)
+@pytest.mark.parametrize('candidate', CANDIDATES)
+def test_source_precedence(candidate, source):
+    """Only an identified microdata item may displace another product source."""
+    expected = 'Microdata'
+    if candidate == 'lone item naming another url':
+        expected = OTHER_WINNER.get(source, 'Microdata')
+    html = SOURCES[source] + page(CANDIDATES[candidate])
+    result = parse(html)
+    assert [p.get('name') or p.get('og:title') for p in result.products] == [expected]
