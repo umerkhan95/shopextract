@@ -114,10 +114,81 @@ def test_priced_microdata_wins_over_priceless_open_graph():
     assert normalized(result.products[0]).price == Decimal('43.49')
 
 
-def test_decimal_comma_is_never_read_as_thousands():
-    raw = parse(page(product(price='43,49'))).products[0]
-    item = normalize(raw, platform=Platform.GENERIC, shop_url=URL)
-    assert item is None or item.price in (None, Decimal('43.49'), Decimal('0'))
+OG = ('<meta property="og:type" content="product"><meta property="og:title" content="OG title">'
+      '<meta property="product:price:amount" content="43.49">')
+
+
+@pytest.mark.parametrize('price', ['43,49 €', '43,49', 'NaN', 'Infinity', '-1'])
+def test_unparseable_price_does_not_override_open_graph(price):
+    result = parse(page(product(price=price), OG))
+    assert normalized(result.products[0]).price == Decimal('43.49')
+    assert result.products[0]['og:title'] == 'OG title'
+
+
+@pytest.mark.parametrize('main', [
+    product().replace(offer(), ''),
+    product(url=URL + '.alias').replace(offer(), ''),
+    product(attrs='itemprop="mainEntity"', url='').replace(offer(), ''),
+])
+@pytest.mark.parametrize('url', ['https://shop.example/other.9.html', ''])
+def test_related_item_is_not_the_page_product_when_main_has_no_price(main, url):
+    result = parse(page(main + product('Carousel Steamer', url=url, price='9.99')))
+    assert result.products == []
+    assert [d['code'] for d in result.diagnostics] == ['ambiguous_microdata']
+
+
+def test_missing_url_is_not_proof_of_ownership():
+    alias = 'https://shop.example/alias.123.html'
+    related = product('Carousel Steamer', url='', price='9.99')
+    main = product(url=alias, attrs='itemprop="mainEntity"')
+    assert [p['name'] for p in parse(page(main + related)).products] == ['One Temperature Iron']
+    assert parse(page(product(url=alias) + related)).products == []
+    assert [p['name'] for p in parse(page(product() + related)).products] == ['One Temperature Iron']
+
+
+@pytest.mark.parametrize('stated,expected', [
+    ('<span itemprop="availability">In stock</span>', True),
+    ('<meta itemprop="availability" content="in_stock">', True),
+    ('<meta itemprop="availability" content="InStock">', True),
+    ('<span itemprop="availability">Out of stock</span>', False),
+])
+def test_visible_availability_text_is_understood(stated, expected):
+    body = product().replace(offer(), offer(extra=stated))
+    assert normalized(parse(page(body)).products[0]).in_stock is expected
+
+
+def test_unrecognised_availability_is_not_an_observation():
+    body = product().replace(offer(), offer(extra='<span itemprop="availability">Ask us</span>'))
+    item = normalized(parse(page(body)).products[0])
+    assert item.in_stock is True
+    assert item.trust_view()['/in_stock']['state'] != 'observed'
+
+
+@pytest.mark.parametrize('bad', [
+    product(url='http://[bad'),
+    product(extra='<img itemprop="image" src="http://[bad">'),
+    product() + '<div itemscope itemtype="http://[bad"></div>',
+])
+def test_malformed_url_does_not_abort_the_parse(bad):
+    assert [p['name'] for p in parse(page(bad)).products] == ['One Temperature Iron']
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_microdata_still_reaches_the_browser(monkeypatch):
+    from shopextract._structured_html import StructuredHTMLResult
+    from shopextract.extractors import unified
+
+    async def fetched(self, url):
+        return page(product('A', url='/a.html') + product('B', url='/b.html'))
+
+    async def rendered(self, url, include_diagnostics=False):
+        return StructuredHTMLResult([{'name': 'Rendered'}], [{'code': 'ambiguous_microdata'}])
+
+    monkeypatch.setattr(unified, 'browser_allowed', lambda: True)
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_fetch_html_httpx', fetched)
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_extract_with_browser', rendered)
+    result = await unified.UnifiedCrawlExtractor().extract(URL)
+    assert result.complete and result.products == [{'name': 'Rendered'}]
 
 
 def test_product_without_a_price_is_not_admitted():

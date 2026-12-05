@@ -36,10 +36,12 @@ def _image_candidates(node):
 # Rejecting a placeholder or theme asset is cleanup of a wrong value, not lost
 # coverage; other diagnostics mean the parser may have dropped source data.
 CLEANUP_CODES=frozenset({'placeholder_image','theme_asset_image'})
+# No microdata item was accepted, so later sources (browser) must still run.
+FALLTHROUGH_CODES=frozenset({'ambiguous_microdata'})
 
 
 def coverage_issues(diagnostics):
-    return [d for d in diagnostics if d['code'] not in CLEANUP_CODES]
+    return [d for d in diagnostics if d['code'] not in CLEANUP_CODES|FALLTHROUGH_CODES]
 
 
 # SFRA's description tab; themes keep the reference .description/.long-description markup or an id.

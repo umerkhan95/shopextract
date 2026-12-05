@@ -1,6 +1,7 @@
 """schema.org microdata Product items, projected to the JSON-LD product shape."""
 from __future__ import annotations
 
+from decimal import Decimal
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .._capture import capture
@@ -16,13 +17,28 @@ _VALUE_ATTRIBUTE = {'meta': 'content', 'a': 'href', 'link': 'href', 'area': 'hre
                     'iframe': 'src', 'embed': 'src', 'source': 'src', 'audio': 'src',
                     'video': 'src', 'object': 'data', 'data': 'value', 'meter': 'value',
                     'time': 'datetime'}
+# Visible or schema.org availability, keyed without spaces; unknown text stays unstated.
+_AVAILABILITY = {name.lower(): name for name in (
+    'InStock OutOfStock SoldOut PreOrder PreSale BackOrder Discontinued LimitedAvailability '
+    'OnlineOnly InStoreOnly MadeToOrder Reserved').split()} | {'available': 'InStock', 'unavailable': 'OutOfStock'}
 _MAX_PROPERTIES = 2048
 _MAX_VALUE = 20000
 
 
+def _join(base: str, value: str) -> str:
+    """Absolute URL, or '' for page text that is not a URL."""
+    try:
+        return urljoin(base, value)
+    except ValueError:
+        return ''
+
+
 def _is_type(node, names) -> bool:
     for token in (node.get('itemtype') or '').split():
-        parts = urlsplit(token)
+        try:
+            parts = urlsplit(token)
+        except ValueError:
+            continue
         if parts.netloc.lower() in ('schema.org', 'www.schema.org') and parts.path.strip('/') in names:
             return True
     return False
@@ -88,12 +104,24 @@ def _offers(properties) -> list[dict]:
         owned = _properties(node)
         offer = {'@type': 'AggregateOffer' if _is_type(node, ('AggregateOffer',)) else 'Offer'}
         for field in (*_OFFER_FIELDS, 'lowPrice', 'highPrice'):
-            value = _first(owned, field)
-            if value:
+            if value := _first(owned, field):
                 offer[field] = value
-        if offer.get('price'):
+        stated = offer.pop('availability', '')
+        token = stated.rsplit('/', 1)[-1].replace(' ', '').replace('_', '').lower()
+        if token in _AVAILABILITY:
+            offer['availability'] = 'https://schema.org/' + _AVAILABILITY[token]
+        if _is_price(offer.get('price')):
             offers.append(offer)
     return offers
+
+
+def _is_price(value) -> bool:
+    """Only a price the normalizer can read may outrank another source."""
+    try:
+        number = Decimal(value or '')
+    except ArithmeticError:
+        return False
+    return number.is_finite() and number >= 0
 
 
 def _without_session(url: str) -> str:
@@ -112,6 +140,10 @@ def _is_candidate(node) -> bool:
         for parent in node.parents)
 
 
+def _declared_url(properties, url) -> str:
+    return _join(url, own) if (own := _first(properties, 'url')) else ''
+
+
 def _product(node, url) -> dict | None:
     properties = _properties(node)
     name, offers = _first(properties, 'name'), _offers(properties)
@@ -119,45 +151,36 @@ def _product(node, url) -> dict | None:
         return None
     product: dict = {'@type': 'Product'}
     for field in _TEXT_FIELDS:
-        value = _first(properties, field)
-        if value:
+        if value := _first(properties, field):
             product[field] = value
-    brand = _brand(properties)
-    if brand:
+    if brand := _brand(properties):
         product['brand'] = {'@type': 'Brand', 'name': brand}
-    images = [urljoin(url, v) for v in (_value(n) for n in properties.get('image', ())
-                                        if not n.has_attr('itemscope')) if v and not v.startswith('data:')]
-    if images:
-        product['image'] = list(dict.fromkeys(images))
-    own = _first(properties, 'url')
-    product['url'] = _without_session(urljoin(url, own) if own else url)
+    images = [_join(url, v) for v in (_value(n) for n in properties.get('image', ())
+                                      if not n.has_attr('itemscope')) if v and not v.startswith('data:')]
+    if any(images):
+        product['image'] = list(dict.fromkeys(filter(None, images)))
+    product['url'] = _without_session(_declared_url(properties, url) or url)
     product['offers'] = offers[0] if len(offers) == 1 else offers
     return product
 
 
-def _owners(candidates, url):
-    """Pick the page's product among several items, or none when nothing identifies it."""
-    if len(candidates) < 2:
-        return candidates
+def _owners(items, url):
+    """Page product among (node, declared url, priced product or None); unpriced items compete.
+    A missing url proves nothing: only a page's single Product item needs no identity."""
     path = urlsplit(url).path
-    matched = [(n, p) for n, p in candidates if urlsplit(p['url']).path == path]
-    if len(matched) == 1:
-        return matched
-    main = [(n, p) for n, p in candidates if 'mainEntity' in str(n.get('itemprop') or '').split()]
-    if len(main) == 1:
-        return main
-    return []
+    matched = [i for i in items if i[1] and urlsplit(i[1]).path == path]
+    if len(matched) != 1:
+        matched = [i for i in items if 'mainEntity' in str(i[0].get('itemprop') or '').split()]
+    if len(matched) != 1:
+        matched = items if len(items) == 1 else []
+    return [product for _, _, product in matched if product]
 
 
 def extract_microdata_products(soup, url, issues) -> list[dict]:
-    candidates = []
-    for node in soup.select('[itemscope][itemtype]'):
-        if _is_candidate(node):
-            product = _product(node, url)
-            if product:
-                candidates.append((node, product))
-    owners = _owners(candidates, url)
-    if candidates and not owners:
+    items = [(node, _declared_url(_properties(node), url), _product(node, url))
+             for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
+    owners = _owners(items, url)
+    if not owners and any(product for _, _, product in items):
         issues.append({'code': 'ambiguous_microdata',
-                       'message': 'Several microdata products and none identifies this page'})
-    return [capture(product, url, 'html_microdata') for _, product in owners]
+                       'message': 'No priced microdata product is identified as this page'})
+    return [capture(product, url, 'html_microdata') for product in owners]
