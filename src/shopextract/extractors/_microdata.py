@@ -59,11 +59,7 @@ def _properties(scope) -> dict[str, list]:
 
 def _value(node) -> str:
     if node.name == 'img':
-        srcset = node.get('data-srcset') or node.get('srcset') or ''
-        source = node.get('data-src') or node.get('src') or ''
-        if (not source or source.startswith('data:')) and srcset.strip():
-            source = srcset.split(',')[0].split()[0]
-        return source.strip()
+        return (node.get('data-src') or node.get('src') or '').strip()
     if node.has_attr('content'):
         return str(node['content']).strip()
     attribute = _VALUE_ATTRIBUTE.get(node.name)
@@ -132,7 +128,7 @@ def _without_session(url: str) -> str:
 def _is_candidate(node) -> bool:
     """A page's own product is never a property of another product or offer."""
     return _is_type(node, _PRODUCT) and not any(
-        parent.has_attr('itemscope') and _is_type(parent, (*_PRODUCT, *_OFFER))
+        parent.has_attr('itemscope') and _is_type(parent, (*_PRODUCT, *_OFFER, 'ItemList'))
         for parent in node.parents)
 
 
@@ -159,22 +155,28 @@ def _product(properties, url) -> dict | None:
     return product
 
 
-def _owners(items, url):
+def _same_page(declared, url) -> bool:
+    """Same path, and no shared query key names something else."""
+    own, page = (urlsplit(_without_session(u)) for u in (declared, url))
+    query = dict(parse_qsl(page.query))
+    return own.path == page.path and all(query.get(k, v) == v for k, v in parse_qsl(own.query))
+
+
+def _owners(items, url, lone):
     """Page product among (node, declared url, priced product or None); unpriced items compete.
-    A missing url proves nothing: only a page's single Product item needs no identity."""
-    path = urlsplit(url).path
-    matched = [i for i in items if i[1] and urlsplit(i[1]).path == path]
+    A missing url proves nothing; `lone` lets a page's single Product item go without identity."""
+    matched = [i for i in items if i[1] and _same_page(i[1], url)]
     if len(matched) != 1:
         matched = [i for i in items if 'mainEntity' in str(i[0].get('itemprop') or '').split()]
     if len(matched) != 1:
-        matched = items if len(items) == 1 else []
+        matched = items if lone and len(items) == 1 else []
     return [product for _, _, product in matched if product]
 
 
-def extract_microdata_products(soup, url, issues) -> list[dict]:
+def extract_microdata_products(soup, url, issues, lone) -> list[dict]:
     found = [(node, _properties(node)) for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
     items = [(node, _declared_url(owned, url), _product(owned, url)) for node, owned in found]
-    owners = _owners(items, url)
+    owners = _owners(items, url, lone)
     if not owners and any(product for _, _, product in items):
         issues.append({'code': 'ambiguous_microdata',
                        'message': 'No priced microdata product is identified as this page'})

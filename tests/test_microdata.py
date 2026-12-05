@@ -23,7 +23,7 @@ def product(name='One Temperature Iron', *, url=URL, price='43.49', attrs='', ex
       <meta itemprop="gtin13" content="4008496972029"><meta itemprop="sku" content="36620021723">
       <a itemprop="brand" itemscope itemtype="http://schema.org/Brand" href="https://shop.example/Russell-Hobbs/">
         <meta itemprop="name" content="Russell Hobbs"></a>
-      <img itemprop="image" src="/img/iron.jpg"><img itemprop="image" data-srcset="/img/side.jpg 600w">
+      <img itemprop="image" src="/img/iron.jpg"><img itemprop="image" data-src="/img/side.jpg">
       <div itemprop="description">Ceramic soleplate</div>
       <div itemprop="review" itemscope itemtype="http://schema.org/Review"><span itemprop="author">Jane</span></div>
       {offer(price)}{extra}</div>'''
@@ -189,6 +189,26 @@ async def test_ambiguous_microdata_still_reaches_the_browser(monkeypatch):
     monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_extract_with_browser', rendered)
     result = await unified.UnifiedCrawlExtractor().extract(URL)
     assert result.complete and result.products == [{'name': 'Rendered'}]
+
+
+def test_unidentified_lone_item_yields_to_a_priced_source():
+    carousel = product('Carousel Steamer', url='https://shop.example/other.9.html', price='9.99')
+    result = parse(page(carousel, OG))
+    assert normalized(result.products[0]).price == Decimal('43.49')
+    assert result.products[0]['og:title'] == 'OG title' and result.diagnostics == []
+    assert parse(page(carousel)).products[0]['name'] == 'Carousel Steamer'
+
+
+def test_item_list_tile_is_not_the_page_product():
+    tile = f'<div itemscope itemtype="http://schema.org/ItemList">{product()}</div>'
+    assert parse(page(tile)).products == []
+
+
+def test_url_match_respects_the_query_string():
+    shop = 'https://shop.example/index.php?cl=details&anid=1'
+    main = product(url='/iron-1.html', attrs='itemprop="mainEntity"')
+    related = product('Carousel Steamer', url='/index.php?cl=details&anid=2', price='9.99')
+    assert [p['name'] for p in parse(page(main + related), shop).products] == ['One Temperature Iron']
 
 
 def test_product_without_a_price_is_not_admitted():
