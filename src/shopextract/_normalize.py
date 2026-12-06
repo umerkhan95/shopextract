@@ -779,6 +779,10 @@ def _extract_image_url(img: str | dict) -> str:
     return str(img) if img else ''
 
 
+# Schema.org availability values that mean the product can be bought.
+_SCHEMA_PURCHASABLE = ('InStock', 'LimitedAvailability', 'OnlineOnly')
+
+
 def _normalize_schema_org(raw: dict, shop_url: str) -> dict | None:
     t = Normalizer(raw)
     title = t.emit('title','/name',default='',convert=str.strip)
@@ -833,7 +837,7 @@ def _normalize_schema_org(raw: dict, shop_url: str) -> dict | None:
         'image_url':image_url, 'product_url':t.emit('product_url','/url',default=shop_url),
         'sku':sku,'gtin':gtin,'mpn':t.emit('mpn','/mpn',offer+'/mpn',truthy=True),
         'vendor':t.emit('vendor',*(['/brand/name'] if isinstance(raw.get('brand'),dict) else ['/brand'])),
-        'in_stock':t.emit('in_stock',offer+'/availability',default=True,truthy=True,convert=lambda v:'InStock' in str(v),operation='Map Schema.org availability'),
+        'in_stock':t.emit('in_stock',offer+'/availability',default=True,truthy=True,convert=lambda v:any(s in str(v) for s in _SCHEMA_PURCHASABLE),operation='Map Schema.org availability'),
         'condition':t.emit('condition',offer+'/itemCondition',convert=_parse_condition,operation='Map recognized Schema.org condition'),
         'additional_images':_record_items(t,'additional_images','/image',images,image_paths,'Project remaining image URLs'),
         'category_path':_record_items(t,'category_path','/category',categories,cat_paths,'Split/project category path'),

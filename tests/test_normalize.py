@@ -246,6 +246,17 @@ class TestNormalizeShopware:
 
 
 class TestNormalizeGeneric:
+    @pytest.mark.parametrize("value,expected", [
+        ("https://schema.org/LimitedAvailability", True),
+        ("https://schema.org/OnlineOnly", True),
+        ("https://schema.org/OutOfStock", False),
+    ])
+    def test_schema_org_purchasable_availability(self, value, expected):
+        raw = {"@type": "Product", "name": "P", "sku": "S",
+               "offers": {"price": "1.00", "priceCurrency": "EUR", "availability": value}}
+        item = normalize(raw, platform=Platform.GENERIC, shop_url="https://example.com/p")
+        assert item.in_stock is expected
+
     def test_schema_org(self):
         raw = {
             "@type": "Product",
