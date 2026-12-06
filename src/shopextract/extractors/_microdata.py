@@ -65,7 +65,17 @@ def _value(node) -> str:
     attribute = _VALUE_ATTRIBUTE.get(node.name)
     if attribute and node.has_attr(attribute):
         return str(node[attribute]).strip()
-    return node.get_text(' ', strip=True)[:_MAX_VALUE]
+    # Text of a nested item (a review, an author) is that item's, not this property's.
+    parts = []
+    for string in node.strings:
+        for parent in string.parents:
+            if parent is node:
+                if text := string.strip():
+                    parts.append(text)
+                break
+            if parent.has_attr('itemscope'):
+                break
+    return ' '.join(parts)[:_MAX_VALUE]
 
 
 def _first(properties, name) -> str:
