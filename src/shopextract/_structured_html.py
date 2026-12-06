@@ -6,6 +6,7 @@ from urllib.parse import urljoin,urlsplit
 from bs4 import BeautifulSoup
 from ._capture import capture
 from ._product_admission import has_product_evidence
+from .extractors._microdata import extract_microdata_products
 from .extractors._schema_org import SchemaOrgExtractor
 from .extractors._opengraph import OpenGraphExtractor
 
@@ -35,10 +36,12 @@ def _image_candidates(node):
 # Rejecting a placeholder or theme asset is cleanup of a wrong value, not lost
 # coverage; other diagnostics mean the parser may have dropped source data.
 CLEANUP_CODES=frozenset({'placeholder_image','theme_asset_image'})
+# No microdata item was accepted, so later sources (browser) must still run.
+FALLTHROUGH_CODES=frozenset({'ambiguous_microdata'})
 
 
 def coverage_issues(diagnostics):
-    return [d for d in diagnostics if d['code'] not in CLEANUP_CODES]
+    return [d for d in diagnostics if d['code'] not in CLEANUP_CODES|FALLTHROUGH_CODES]
 
 
 # SFRA's description tab; themes keep the reference .description/.long-description markup or an id.
@@ -95,8 +98,13 @@ def extract_structured_products(html,url,*,include_categories=False,max_nodes=25
     breadcrumbs=[]
     products=SchemaOrgExtractor.extract_from_html(html,url,diagnostics=issues,max_nodes=max_nodes,max_depth=max_depth,_soup=soup,collected_nodes=breadcrumbs)
     og=OpenGraphExtractor.extract_from_html(html,url,include_categories=include_categories)
+    # Microdata carries its own price, so it precedes Open Graph; its ambiguity
+    # is reported only when no other source identifies the page product.
+    microdata_issues=[]
+    if not products:products=extract_microdata_products(soup,url,microdata_issues)
     if not products:products=[p for p in og if has_product_evidence(p)]
     if not products:products=_sfra_products(soup,url,issues)
+    if not products:issues.extend(microdata_issues)
     def warn(code,message):
         if not any(i['code']==code for i in issues):issues.append({'code':code,'message':message})
     def bind(product,key,value,source,source_path):

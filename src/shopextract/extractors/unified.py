@@ -1,13 +1,13 @@
 """Unified crawl extractor -- one crawl, all extraction layers.
 
 Extracts from every available data layer:
-  Layer 1: JSON-LD from result.html
+  Layer 1: JSON-LD, then schema.org microdata, from result.html
   Layer 2: OG tags from result.metadata + result.html
   Layer 3: Price/title from result.markdown
   Layer 4: Best image from result.media
 
-httpx fast path: fetches HTML via httpx first. If JSON-LD yields a product
-with both price and image, returns immediately (no browser).
+httpx fast path: fetches HTML via httpx first. If structured data yields a
+product with both price and image, returns immediately (no browser).
 """
 
 from __future__ import annotations
