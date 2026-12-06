@@ -3,6 +3,7 @@ import asyncio,hashlib,time
 from pathlib import Path
 from urllib.parse import urljoin,urlsplit
 import httpx
+from ..._url_safety import UnsafeURLTarget,async_client
 from .contracts import DownloadedRelease,TaxonomyIntegrityError
 from .resource import safe_release,hex_digest
 
@@ -17,7 +18,7 @@ async def download_shopify_taxonomy_release(source, *, staging_root):
     count=0;start=time.monotonic();paths=[]
     async def acquire():
         nonlocal count
-        async with httpx.AsyncClient(timeout=10,follow_redirects=False,trust_env=False) as client:
+        async with async_client(timeout=10,follow_redirects=False) as client:
             for name,url,expected,cap in urls:
                 path=root/name;temp=root/(name+'.partial')
                 try:
@@ -41,5 +42,5 @@ async def download_shopify_taxonomy_release(source, *, staging_root):
                             temp.replace(path);paths.append(path);break
                 finally:temp.unlink(missing_ok=True)
     try:await asyncio.wait_for(acquire(),timeout=60)
-    except (httpx.HTTPError,asyncio.TimeoutError,OSError) as error:raise TaxonomyIntegrityError('Pinned taxonomy acquisition failed') from error
+    except (httpx.HTTPError,asyncio.TimeoutError,OSError,UnsafeURLTarget) as error:raise TaxonomyIntegrityError('Pinned taxonomy acquisition failed') from error
     return DownloadedRelease(source,*paths)
