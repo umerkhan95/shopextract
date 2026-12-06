@@ -24,7 +24,7 @@ from . import _markdown_price as markdown_price_extractor
 from .._models import ExtractorResult
 from .._execution import browser_allowed
 from .._capture import capture
-from .._structured_html import extract_structured_products, StructuredHTMLResult, coverage_issues
+from .._structured_html import extract_structured_products, StructuredHTMLResult, coverage_issues, FALLTHROUGH_CODES
 from .._product_admission import has_product_evidence, crawl_document_allowed
 
 from ._browser import (
@@ -89,14 +89,22 @@ class UnifiedCrawlExtractor:
             if products and all(self._has_price_and_image(p) for p in products):
                 return ExtractorResult(products=products)
             httpx_products = products
+            ambiguous = any(d['code'] in FALLTHROUGH_CODES for d in parsed.diagnostics)
         else:
             httpx_products = []
+            ambiguous = False
+
+        def empty():
+            # Fallthrough diagnostics are not coverage issues, but an empty result must still say why.
+            if ambiguous:return ExtractorResult(products=[],complete=False,error='ambiguous_microdata')
+            return ExtractorResult(products=[])
 
         if not browser_allowed():
-            return ExtractorResult(products=httpx_products)
+            return ExtractorResult(products=httpx_products) if httpx_products else empty()
 
         browser_parsed = await self._extract_with_browser(url,include_diagnostics=True)
         browser_products = browser_parsed.products
+        ambiguous = ambiguous or any(d['code'] in FALLTHROUGH_CODES for d in browser_parsed.diagnostics)
         if browser_products:record_progress_rows(browser_products,url)
         issues = coverage_issues(browser_parsed.diagnostics)
         if issues:
@@ -107,7 +115,7 @@ class UnifiedCrawlExtractor:
         if httpx_products:
             return ExtractorResult(products=httpx_products)
 
-        return ExtractorResult(products=[])
+        return empty()
 
     async def extract_batch(self, urls: list[str]) -> ExtractorResult:
         """Extract from multiple URLs using a single browser via arun_many()."""

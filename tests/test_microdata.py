@@ -212,6 +212,26 @@ async def test_ambiguous_microdata_still_reaches_the_browser(monkeypatch):
     assert result.complete and result.products == [{'name': 'Rendered'}]
 
 
+@pytest.mark.parametrize('browser', [False, True])
+@pytest.mark.asyncio
+async def test_ambiguous_microdata_names_its_cause_when_nothing_is_found(monkeypatch, browser):
+    from shopextract._structured_html import StructuredHTMLResult
+    from shopextract.extractors import unified
+
+    async def fetched(self, url):
+        return page(product('A', url='/a.html') + product('B', url='/b.html'))
+
+    async def rendered(self, url, include_diagnostics=False):
+        return StructuredHTMLResult([], [])
+
+    monkeypatch.setattr(unified, 'browser_allowed', lambda: browser)
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_fetch_html_httpx', fetched)
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_extract_with_browser', rendered)
+    result = await unified.UnifiedCrawlExtractor().extract(URL)
+    assert result.products == [] and not result.complete
+    assert 'ambiguous_microdata' in result.error
+
+
 def test_unidentified_lone_item_yields_to_another_source():
     carousel = product('Carousel Steamer', url='https://shop.example/other.9.html', price='9.99')
     result = parse(page(carousel, OG))
