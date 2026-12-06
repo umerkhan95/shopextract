@@ -155,17 +155,22 @@ def _product(properties, url) -> dict | None:
     return product
 
 
-def _same_page(declared, url) -> bool:
-    """Same path, and no shared query key names something else."""
+def _same_page(declared, url, strict=False) -> bool:
+    """Same path, and no shared query key names something else; strict also needs every declared key."""
     own, page = (urlsplit(_without_session(u)) for u in (declared, url))
     query = dict(parse_qsl(page.query))
-    return own.path == page.path and all(query.get(k, v) == v for k, v in parse_qsl(own.query))
+    return own.path == page.path and all(query.get(k, None if strict else v) == v for k, v in parse_qsl(own.query))
 
 
 def _owners(items, pages):
     """Page product among (node, declared url, priced product or None); unpriced items compete.
     Identity is the requested or canonical url, else mainEntity; being alone proves nothing."""
-    matched = [i for i in items if i[1] and any(_same_page(i[1], page) for page in pages)]
+    matched = [i for i in items if i[1] and any(_same_page(i[1], page, True) for page in pages)]
+    if len(matched) != 1:
+        # A declared key the page lacks only counts when no other priced item competes.
+        matched = [i for i in items if i[1] and any(_same_page(i[1], page) for page in pages)]
+        if sum(1 for i in items if i[2]) != 1:
+            matched = []
     if len(matched) != 1:
         matched = [i for i in items if 'mainEntity' in str(i[0].get('itemprop') or '').split()]
     if len(matched) != 1:

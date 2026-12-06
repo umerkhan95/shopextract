@@ -220,6 +220,14 @@ def test_url_match_respects_the_query_string():
     assert [p['name'] for p in parse(page(main + related), shop).products] == ['One Temperature Iron']
 
 
+def test_declared_query_key_missing_from_page_url_is_not_a_match():
+    shop = 'https://shop.example/iron.html'
+    main = product().replace(f'<meta itemprop="url" content="{URL}">', '').replace(
+        'itemtype="http://schema.org/Product"', 'itemtype="http://schema.org/Product" itemprop="mainEntity"', 1)
+    variant = product('Red Iron', url='/iron.html?color=red', price='9.99')
+    assert [p['name'] for p in parse(page(main + variant), shop).products] == ['One Temperature Iron']
+
+
 def test_product_without_a_price_is_not_admitted():
     body = product().replace(offer(), '')
     assert parse(page(body)).products == []
