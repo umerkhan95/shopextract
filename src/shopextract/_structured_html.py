@@ -1,5 +1,6 @@
 """Browser-free source-owned structured product parsing shared with native tools."""
 from dataclasses import dataclass
+from decimal import Decimal
 import json
 import re
 from urllib.parse import urljoin,urlsplit
@@ -128,6 +129,14 @@ def extract_structured_products(html,url,*,include_categories=False,max_nodes=25
         for p in [owner]:
             for field,key in [('image','og:image'),('description','og:description'),('url','og:url')]:
                 if not p.get(field) and meta.get(key):bind(p,field,meta[key],meta['_capture'],'/'+key)
+            offer=p.get('offers');code=meta.get('product:price:currency') or meta.get('og:price:currency')
+            amount=meta.get('product:price:amount') or meta.get('og:price:amount')
+            if isinstance(offer,dict) and offer.get('price') and not offer.get('priceCurrency') and code and amount:
+                try:agree=Decimal(str(offer['price']))==Decimal(str(amount))
+                except ArithmeticError:agree=False
+                if agree:
+                    offer['priceCurrency']=code
+                    p.setdefault('_field_sources',{})['/offers/priceCurrency']={'capture_path':'/product:price:currency' if meta.get('product:price:currency') else '/og:price:currency','_capture':meta['_capture']}
     if owner is not None:
         dom={}
         if sku:dom['sku']=sku
