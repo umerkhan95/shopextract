@@ -24,7 +24,7 @@ from . import _markdown_price as markdown_price_extractor
 from .._models import ExtractorResult
 from .._execution import browser_allowed
 from .._capture import capture
-from .._structured_html import extract_structured_products, StructuredHTMLResult, coverage_issues, FALLTHROUGH_CODES
+from .._structured_html import extract_structured_products, StructuredHTMLResult, coverage_issues, CLEANUP_CODES, FALLTHROUGH_CODES
 from .._product_admission import has_product_evidence, crawl_document_allowed
 
 from ._browser import (
@@ -54,6 +54,11 @@ _MIN_IMAGE_SCORE = 3
 _MAX_RESPONSE_SIZE = 10 * 1024 * 1024
 
 
+def _causes(diagnostics) -> str:
+    """Coverage codes plus any fallthrough code, so a stated cause is never dropped."""
+    return '; '.join(dict.fromkeys(d['code'] for d in diagnostics if d['code'] not in CLEANUP_CODES))
+
+
 class UnifiedCrawlExtractor:
     """Extract product data by crawling once and layering all parsers on the result."""
 
@@ -81,22 +86,21 @@ class UnifiedCrawlExtractor:
             record_progress_rows(products,url)
             issues = coverage_issues(parsed.diagnostics)
             if issues:
-                return ExtractorResult(products=products,complete=False,
-                    error='; '.join(d['code'] for d in issues))
+                return ExtractorResult(products=products,complete=False,error=_causes(parsed.diagnostics))
             for product in products:
                 if "_capture" in product and hasattr(html, "observed_at"):
                     product["_capture"]["at"] = html.observed_at.isoformat()
             if products and all(self._has_price_and_image(p) for p in products):
                 return ExtractorResult(products=products)
             httpx_products = products
-            ambiguous = any(d['code'] in FALLTHROUGH_CODES for d in parsed.diagnostics)
+            ambiguous = _causes([d for d in parsed.diagnostics if d['code'] in FALLTHROUGH_CODES])
         else:
             httpx_products = []
-            ambiguous = False
+            ambiguous = ''
 
         def empty():
             # Fallthrough diagnostics are not coverage issues, but an empty result must still say why.
-            if ambiguous:return ExtractorResult(products=[],complete=False,error='ambiguous_microdata')
+            if ambiguous:return ExtractorResult(products=[],complete=False,error=ambiguous)
             return ExtractorResult(products=[])
 
         if not browser_allowed():
@@ -104,11 +108,11 @@ class UnifiedCrawlExtractor:
 
         browser_parsed = await self._extract_with_browser(url,include_diagnostics=True)
         browser_products = browser_parsed.products
-        ambiguous = ambiguous or any(d['code'] in FALLTHROUGH_CODES for d in browser_parsed.diagnostics)
+        ambiguous = ambiguous or _causes([d for d in browser_parsed.diagnostics if d['code'] in FALLTHROUGH_CODES])
         if browser_products:record_progress_rows(browser_products,url)
         issues = coverage_issues(browser_parsed.diagnostics)
         if issues:
-            return ExtractorResult(products=browser_products or httpx_products,complete=False,error='; '.join(d['code'] for d in issues))
+            return ExtractorResult(products=browser_products or httpx_products,complete=False,error=_causes(browser_parsed.diagnostics))
         if browser_products:
             return ExtractorResult(products=browser_products)
 
@@ -158,9 +162,9 @@ class UnifiedCrawlExtractor:
                         products=parsed.products
                         if products:record_progress_rows(products,result.url)
                         issues=coverage_issues(parsed.diagnostics)
-                        if issues:error='; '.join(d['code'] for d in issues)
+                        if issues:error=_causes(parsed.diagnostics)
                         if not products:
-                            error = f"Browser document has no admitted product evidence: {result.url}"
+                            error = f"{_causes(parsed.diagnostics) or 'Browser document has no admitted product evidence'}: {result.url}"
                         all_products.extend(products)
         except Exception as e:
             logger.exception("Batch unified crawl failed: %s", e)

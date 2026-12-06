@@ -42,7 +42,7 @@ def _is_type(node, names) -> bool:
     return False
 
 
-def _properties(scope) -> dict[str, list]:
+def _properties(scope, issues=None) -> dict[str, list]:
     """Elements owned by this item: nested items are values, not containers."""
     found: dict[str, list] = {}
     stack = list(reversed(scope.find_all(True, recursive=False)))
@@ -54,6 +54,8 @@ def _properties(scope) -> dict[str, list]:
             found.setdefault(name, []).append(node)
         if not node.has_attr('itemscope'):
             stack.extend(reversed(node.find_all(True, recursive=False)))
+    if stack and issues is not None:
+        issues.append({'code': 'microdata_truncated', 'message': f'Stopped reading a microdata item after {_MAX_PROPERTIES} elements'})
     return found
 
 
@@ -65,7 +67,25 @@ def _value(node) -> str:
     attribute = _VALUE_ATTRIBUTE.get(node.name)
     if attribute and node.has_attr(attribute):
         return str(node[attribute]).strip()
-    return node.get_text(' ', strip=True)[:_MAX_VALUE]
+    # Text of a nested item (a review, an author) is that item's, not this property's.
+    parts = []
+    for string in node.strings:
+        for parent in string.parents:
+            if parent is node:
+                if text := string.strip():
+                    parts.append(text)
+                break
+            if parent.has_attr('itemscope'):
+                break
+    return ' '.join(parts)[:_MAX_VALUE]
+
+
+def _image(node) -> str:
+    """A URL attribute, or the picture nested in a wrapper; visible text is never an image URL."""
+    if node.name in ('img', 'a', 'link', 'meta') or node.has_attr('content'):
+        return _value(node)
+    inner = node.find('img')
+    return _value(inner) if inner else ''
 
 
 def _first(properties, name) -> str:
@@ -97,7 +117,7 @@ def _offers(properties) -> list[dict]:
             continue
         owned = _properties(node)
         offer = {'@type': 'AggregateOffer' if _is_type(node, ('AggregateOffer',)) else 'Offer'}
-        for field in (*_OFFER_FIELDS, 'lowPrice', 'highPrice'):
+        for field in _OFFER_FIELDS:  # lowPrice and highPrice state a range, never one price
             if value := _first(owned, field):
                 offer[field] = value
         stated = offer.pop('availability', '')
@@ -134,8 +154,8 @@ def _is_candidate(node) -> bool:
 
 def _declared_url(properties, url) -> str:
     own = _first(properties, 'url')
-    # A bare fragment joins to the page itself but names no product.
-    return '' if not own or own.lstrip().startswith('#') else _join(url, own)
+    # A bare fragment or query joins to the page itself but names no product.
+    return '' if not own or own.lstrip().startswith(('#', '?')) else _join(url, own)
 
 
 def _product(properties, url) -> dict | None:
@@ -148,7 +168,7 @@ def _product(properties, url) -> dict | None:
             product[field] = value
     if brand := _brand(properties):
         product['brand'] = {'@type': 'Brand', 'name': brand}
-    images = [_join(url, v) for v in (_value(n) for n in properties.get('image', ())
+    images = [_join(url, v) for v in (_image(n) for n in properties.get('image', ())
                                       if not n.has_attr('itemscope')) if v and not v.startswith('data:')]
     if any(images):
         product['image'] = list(dict.fromkeys(filter(None, images)))
@@ -169,9 +189,9 @@ def _owners(items, pages):
     Identity is the requested or canonical url, else mainEntity; being alone proves nothing."""
     matched = [i for i in items if i[1] and any(_same_page(i[1], page, True) for page in pages)]
     if len(matched) != 1:
-        # A declared key the page lacks only counts when no other priced item competes.
+        # A declared key the page lacks only counts when no other item, priced or not, competes.
         matched = [i for i in items if i[1] and any(_same_page(i[1], page) for page in pages)]
-        if sum(1 for i in items if i[2]) != 1:
+        if len(items) != 1:
             matched = []
     if len(matched) != 1:
         matched = [i for i in items if 'mainEntity' in str(i[0].get('itemprop') or '').split()]
@@ -180,11 +200,18 @@ def _owners(items, pages):
     return [product for _, _, product in matched if product]
 
 
+def _titled(soup, items) -> list[dict]:
+    """The one priced item that declares no page identity, when the page's Open Graph title names it."""
+    priced, title = [i for i in items if i[2]], soup.select_one('meta[property="og:title"][content]')
+    name = str(priced[0][2].get('name') or '').strip().casefold() if len(priced) == 1 else ''
+    return [priced[0][2]] if title and name and not priced[0][1] and name in title['content'].casefold() else []
+
+
 def extract_microdata_products(soup, url, issues) -> list[dict]:
-    found = [(node, _properties(node)) for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
+    found = [(node, _properties(node, issues)) for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
     items = [(node, _declared_url(owned, url), _product(owned, url)) for node, owned in found]
     canonical = soup.select_one('link[rel~="canonical"][href]')
-    owners = _owners(items, (url, _join(url, canonical['href'])) if canonical else (url,))
+    owners = _owners(items, (url, _join(url, canonical['href'])) if canonical else (url,)) or _titled(soup, items)
     if not owners and any(product for _, _, product in items):
         issues.append({'code': 'ambiguous_microdata',
                        'message': 'No priced microdata product is identified as this page'})

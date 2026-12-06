@@ -57,6 +57,21 @@ def test_microdata_product_is_extracted_with_identity_and_price():
     assert item.product_url == URL
 
 
+@pytest.mark.parametrize('field', ['name', 'description'])
+def test_review_nested_inside_text_property_is_not_part_of_its_text(field):
+    html = page(product().replace(
+        '<div itemprop="description">Ceramic soleplate</div>',
+        '<div itemprop="description">Ceramic soleplate <div itemprop="review" itemscope '
+        'itemtype="http://schema.org/Review"><span itemprop="author">Jane</span> '
+        '<span itemprop="reviewBody">Loved it</span></div> Steam burst</div>')
+        .replace('<span itemprop="name">One Temperature Iron</span>',
+                 '<span itemprop="name">One Temperature Iron <span itemprop="review" itemscope>'
+                 '<span itemprop="author">Jane</span></span></span>'))
+    raw = parse(html).products[0]
+    assert raw[field] == {'name': 'One Temperature Iron', 'description': 'Ceramic soleplate Steam burst'}[field]
+    assert 'Jane' not in str(raw) and 'Loved' not in str(raw)
+
+
 def test_missing_availability_is_a_default_not_an_observation():
     item = normalized(parse(page(product())).products[0])
     assert item.in_stock is True
@@ -366,3 +381,99 @@ def test_missing_microdata_currency_is_not_filled_when_open_graph_price_differs(
 def test_stated_microdata_currency_beats_open_graph():
     result = parse(page(product(), OG_CURRENCY.format('USD')))
     assert normalized(result.products[0]).currency == 'EUR'
+
+
+@pytest.mark.parametrize('declared', ['', '<a itemprop="url" href="#">more</a>'])
+def test_lone_item_without_identity_is_admitted_only_when_the_page_title_names_it(declared):
+    def lone(title):
+        html = product(url='')
+        if declared:
+            html = html.replace('<meta itemprop="url" content="">', declared)
+        return parse(page(html, f'<meta property="og:title" content="{title}">'))
+    assert [p['name'] for p in lone('One Temperature Iron | Shop').products] == ['One Temperature Iron']
+    other = lone('Carousel Steamer | Shop')
+    assert other.products == [] and [d['code'] for d in other.diagnostics] == ['ambiguous_microdata']
+
+
+def test_a_title_does_not_choose_between_two_priced_items_without_identity():
+    result = parse(page(product(url='') + product('Carousel Steamer', url='', price='9.99'),
+                        '<meta property="og:title" content="One Temperature Iron">'))
+    assert result.products == []
+
+
+def test_image_wrapper_yields_its_picture_never_its_text():
+    html = product().replace('<img itemprop="image" src="/img/iron.jpg">',
+                             '<div itemprop="image"><img src="/img/iron.jpg"><span>Zoom</span></div>')
+    assert parse(page(html)).products[0]['image'][0] == 'https://shop.example/img/iron.jpg'
+    text_only = product().replace('<img itemprop="image" src="/img/iron.jpg">', '<div itemprop="image">Zoom</div>')
+    assert all('Zoom' not in image for image in parse(page(text_only)).products[0]['image'])
+
+
+def test_a_price_range_is_not_a_price():
+    html = product().replace(offer(), '''<div itemprop="offers" itemscope itemtype="http://schema.org/AggregateOffer">
+      <meta itemprop="lowPrice" content="10"><meta itemprop="highPrice" content="20"><meta itemprop="priceCurrency" content="EUR"></div>''')
+    assert parse(page(html)).products == []
+
+
+@pytest.mark.parametrize('href', ['?', ' ?x', '#top'])
+def test_query_or_fragment_only_url_names_no_product(href):
+    related = product('Carousel Steamer', price='9.99').replace(
+        f'<meta itemprop="url" content="{URL}">', f'<a itemprop="url" href="{href}">more</a>')
+    assert parse(page(product(url='') + related)).products == []
+
+
+def test_unpriced_main_item_competes_with_a_priced_variant():
+    main = product(attrs='itemprop="mainEntity"', url='').replace(offer(), '')
+    variant = product('Variant', url='/iron.html?color=red', price='9.99')
+    result = parse(page(main + variant), 'https://shop.example/iron.html')
+    assert result.products == [] and [d['code'] for d in result.diagnostics] == ['ambiguous_microdata']
+
+
+def test_microdata_walk_that_stops_early_says_so():
+    filler = '<span></span>' * 2100
+    html = f'<div itemscope itemtype="http://schema.org/Product"><span itemprop="name">Iron</span>{filler}{offer()}</div>'
+    result = parse(page(html))
+    assert result.products == [] and [d['code'] for d in result.diagnostics] == ['microdata_truncated']
+
+
+@pytest.mark.asyncio
+async def test_browser_only_ambiguity_names_its_cause_beside_coverage_codes(monkeypatch):
+    from shopextract._structured_html import StructuredHTMLResult
+    from shopextract.extractors import unified
+
+    async def fetched(self, url):
+        return None
+
+    async def rendered(self, url, include_diagnostics=False):
+        return StructuredHTMLResult([], [{'code': 'ambiguous_microdata'}, {'code': 'sfra_product_incomplete'}])
+
+    monkeypatch.setattr(unified, 'browser_allowed', lambda: True)
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_fetch_html_httpx', fetched)
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, '_extract_with_browser', rendered)
+    result = await unified.UnifiedCrawlExtractor().extract(URL)
+    assert not result.complete and result.error == 'ambiguous_microdata; sfra_product_incomplete'
+
+
+@pytest.mark.asyncio
+async def test_extract_one_logs_the_cause_of_an_empty_result(monkeypatch, caplog):
+    from shopextract import _extract
+    from shopextract._models import ExtractorResult
+    from shopextract.extractors import unified
+
+    async def empty(self, url):
+        return ExtractorResult(products=[], complete=False, error='ambiguous_microdata')
+
+    monkeypatch.setattr(unified.UnifiedCrawlExtractor, 'extract', empty)
+    with caplog.at_level('WARNING'):
+        assert await _extract.extract_one(URL) == {}
+    assert 'ambiguous_microdata' in caplog.text
+
+
+CONFLICT_SFRA_OG = ('<meta property="og:type" content="product"><meta property="og:price:amount" content="43.49">'
+                    '<meta property="og:price:currency" content="USD"><meta property="product:price:amount" content="43.49">'
+                    '<meta property="product:price:currency" content="EUR">')
+
+
+def test_open_graph_currency_comes_from_one_namespace_and_never_overrides_a_conflict():
+    html = page(product().replace('<meta itemprop="priceCurrency" content="EUR">', ''), CONFLICT_SFRA_OG)
+    assert normalized(parse(html).products[0]).currency == 'USD'  # og: pair first, as in normalization
