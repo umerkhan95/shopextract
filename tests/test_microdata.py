@@ -318,3 +318,27 @@ def test_incomplete_sfra_view_is_not_replaced_by_a_tile():
 def test_tile_is_not_returned_beside_a_declared_json_ld_product(declared):
     result = parse(page(TILE, f'<script type="application/ld+json">{declared}</script>'))
     assert 'Carousel Steamer' not in [p.get('name') for p in result.products]
+
+
+NO_CURRENCY = product().replace('<meta itemprop="priceCurrency" content="EUR">', '')
+OG_CURRENCY = OG + '<meta property="product:price:currency" content="{}">'
+
+
+def test_missing_microdata_currency_is_filled_from_agreeing_open_graph():
+    result = parse(page(NO_CURRENCY, OG_CURRENCY.format('EUR')))
+    item = normalized(result.products[0])
+    assert (item.price, item.currency) == (Decimal('43.49'), 'EUR')
+    contract = item.evidence_contract
+    ids = next(o for o in contract.observations if o.field_path == '/currency').evidence_ids
+    sources = [e for e in contract.evidence if e.evidence_id in ids]
+    assert sources and all(e.retained_data['source_pointer'] == '/product:price:currency' for e in sources)
+
+
+def test_missing_microdata_currency_is_not_filled_when_open_graph_price_differs():
+    result = parse(page(NO_CURRENCY, OG_CURRENCY.format('EUR').replace('43.49', '40.00')))
+    assert not normalized(result.products[0]).currency
+
+
+def test_stated_microdata_currency_beats_open_graph():
+    result = parse(page(product(), OG_CURRENCY.format('USD')))
+    assert normalized(result.products[0]).currency == 'EUR'
