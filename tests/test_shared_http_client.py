@@ -68,7 +68,25 @@ async def test_hosts_do_not_share_cookies(wire):
     assert wire["cookies"]
     for host, cookie in wire["cookies"]:
         assert not cookie or all("sid=" + other not in cookie for other in HOSTS if other != host)
-    assert all(cookie is None for _, cookie in wire["cookies"])
+    # #155: a host gets back its own cookie, and only its own.
+    assert any(cookie == "sid=" + host for host, cookie in wire["cookies"])
+
+
+async def test_cookie_set_during_redirect_chain_reaches_next_hop(monkeypatch):
+    def handler(request):
+        n = request.url.path.rsplit("/", 1)[-1]
+        if request.url.path.startswith("/p/") or "consent=1" not in (request.headers.get("cookie") or ""):
+            if request.url.path.startswith("/p/"):
+                return httpx.Response(302, headers={"location": "/ok/" + n,
+                                                    "set-cookie": "consent=1; Path=/"})
+            return httpx.Response(302, headers={"location": "/p/" + n})
+        return httpx.Response(200, text=page(int(n)))
+
+    monkeypatch.setattr(safety, "async_client",
+                        lambda **kw: _real(wire_transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr("shopextract._extract.browser_allowed", lambda: False)
+    result = await run(urls(3))
+    assert len(result.products) == 3
 
 
 async def test_one_url_failing_keeps_the_rest_and_closes_client_after_batch(wire, monkeypatch):
