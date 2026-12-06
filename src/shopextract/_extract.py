@@ -283,14 +283,22 @@ async def extract(
     # Step 4: Try UnifiedCrawl on a sample URL
     from .extractors.unified import UnifiedCrawlExtractor
 
-    unified = UnifiedCrawlExtractor()
-    sample_url = urls[0]
-    probe_result = await unified.extract(sample_url)
-
+    from .extractors._storefront import stateless_cookies
+    from .extractors.unified import DEFAULT_HEADERS, get_default_user_agent
     scorer = QualityScorer()
-    if probe_result.products:
-        quality = scorer.score_batch(probe_result.products)
-        if quality >= _QUALITY_THRESHOLD:
+    # One guarded client (and its connection pool) serves the probe and the batch;
+    # a cookie jar that stores nothing keeps hosts from sharing state.
+    async with async_client(
+        follow_redirects=True, timeout=30.0, cookies=stateless_cookies(),
+        headers={**DEFAULT_HEADERS, "User-Agent": get_default_user_agent()},
+    ) as fetch_client:
+        unified = UnifiedCrawlExtractor(http_client=fetch_client)
+        sample_url = urls[0]
+        probe_result = await unified.extract(sample_url)
+
+        committed = bool(probe_result.products) and (
+            scorer.score_batch(probe_result.products) >= _QUALITY_THRESHOLD)
+        if committed:
             # Commit to UnifiedCrawl for all URLs
             all_products = list(probe_result.products)
             remaining = urls[1:]
@@ -301,19 +309,20 @@ async def extract(
                 )
                 all_products.extend(batch_result.products)
 
-            products = _normalize_batch(all_products, platform, shop_url)
-            return ExtractionResult(
-                observation_scope=observation_scope,
-                incompleteness_reasons=["crawl_coverage_unverified", *scope_reasons],
-                products=products,
-                raw_products=all_products,
-                tier=ExtractionTier.UNIFIED_CRAWL,
-                quality_score=scorer.score_batch(all_products),
-                platform=platform,
-                urls_attempted=len(urls),
-                urls_succeeded=len(products),
-                errors=api_errors,
-            )
+    if committed:
+        products = _normalize_batch(all_products, platform, shop_url)
+        return ExtractionResult(
+            observation_scope=observation_scope,
+            incompleteness_reasons=["crawl_coverage_unverified", *scope_reasons],
+            products=products,
+            raw_products=all_products,
+            tier=ExtractionTier.UNIFIED_CRAWL,
+            quality_score=scorer.score_batch(all_products),
+            platform=platform,
+            urls_attempted=len(urls),
+            urls_succeeded=len(products),
+            errors=api_errors,
+        )
 
     # Step 5: CSS fallback with generic schema
     from .extractors.css import CSSExtractor
