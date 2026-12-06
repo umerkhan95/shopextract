@@ -180,11 +180,18 @@ def _owners(items, pages):
     return [product for _, _, product in matched if product]
 
 
+def _titled(soup, items) -> list[dict]:
+    """The one priced item that declares no page identity, when the page's Open Graph title names it."""
+    priced, title = [i for i in items if i[2]], soup.select_one('meta[property="og:title"][content]')
+    name = str(priced[0][2].get('name') or '').strip().casefold() if len(priced) == 1 else ''
+    return [priced[0][2]] if title and name and not priced[0][1] and name in title['content'].casefold() else []
+
+
 def extract_microdata_products(soup, url, issues) -> list[dict]:
     found = [(node, _properties(node)) for node in soup.select('[itemscope][itemtype]') if _is_candidate(node)]
     items = [(node, _declared_url(owned, url), _product(owned, url)) for node, owned in found]
     canonical = soup.select_one('link[rel~="canonical"][href]')
-    owners = _owners(items, (url, _join(url, canonical['href'])) if canonical else (url,))
+    owners = _owners(items, (url, _join(url, canonical['href'])) if canonical else (url,)) or _titled(soup, items)
     if not owners and any(product for _, _, product in items):
         issues.append({'code': 'ambiguous_microdata',
                        'message': 'No priced microdata product is identified as this page'})

@@ -366,3 +366,21 @@ def test_missing_microdata_currency_is_not_filled_when_open_graph_price_differs(
 def test_stated_microdata_currency_beats_open_graph():
     result = parse(page(product(), OG_CURRENCY.format('USD')))
     assert normalized(result.products[0]).currency == 'EUR'
+
+
+@pytest.mark.parametrize('declared', ['', '<a itemprop="url" href="#">more</a>'])
+def test_lone_item_without_identity_is_admitted_only_when_the_page_title_names_it(declared):
+    def lone(title):
+        html = product(url='')
+        if declared:
+            html = html.replace('<meta itemprop="url" content="">', declared)
+        return parse(page(html, f'<meta property="og:title" content="{title}">'))
+    assert [p['name'] for p in lone('One Temperature Iron | Shop').products] == ['One Temperature Iron']
+    other = lone('Carousel Steamer | Shop')
+    assert other.products == [] and [d['code'] for d in other.diagnostics] == ['ambiguous_microdata']
+
+
+def test_a_title_does_not_choose_between_two_priced_items_without_identity():
+    result = parse(page(product(url='') + product('Carousel Steamer', url='', price='9.99'),
+                        '<meta property="og:title" content="One Temperature Iron">'))
+    assert result.products == []
