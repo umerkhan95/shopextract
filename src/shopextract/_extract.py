@@ -443,6 +443,8 @@ async def extract_one(
     result = await extractor.extract(url)
     if result.products:
         return result.products[0]
+    if result.error:
+        logger.warning("No product from %s: %s", url, result.error)
 
     # Explicit policy also governs nested single-page fallback.
     policy = current_policy()

@@ -38,7 +38,7 @@ def _image_candidates(node):
 # coverage; other diagnostics mean the parser may have dropped source data.
 CLEANUP_CODES=frozenset({'placeholder_image','theme_asset_image'})
 # No microdata item was accepted, so later sources (browser) must still run.
-FALLTHROUGH_CODES=frozenset({'ambiguous_microdata'})
+FALLTHROUGH_CODES=frozenset({'ambiguous_microdata','microdata_truncated'})
 
 
 def coverage_issues(diagnostics):
@@ -129,14 +129,16 @@ def extract_structured_products(html,url,*,include_categories=False,max_nodes=25
         for p in [owner]:
             for field,key in [('image','og:image'),('description','og:description'),('url','og:url')]:
                 if not p.get(field) and meta.get(key):bind(p,field,meta[key],meta['_capture'],'/'+key)
-            offer=p.get('offers');code=meta.get('product:price:currency') or meta.get('og:price:currency')
-            amount=meta.get('product:price:amount') or meta.get('og:price:amount')
-            if isinstance(offer,dict) and offer.get('price') and not offer.get('priceCurrency') and code and amount:
+            offer=p.get('offers')
+            # One namespace supplies both values, og: first as in normalization.
+            space=next((n for n in ('og','product') if meta.get(f'{n}:price:currency') and meta.get(f'{n}:price:amount')),None)
+            code,amount=(meta[f'{space}:price:currency'],meta[f'{space}:price:amount']) if space else (None,None)
+            if isinstance(offer,dict) and offer.get('price') and not offer.get('priceCurrency') and code and amount and not any(i['code']=='conflicting_currency' for i in issues):
                 try:agree=Decimal(str(offer['price']))==Decimal(str(amount))
                 except ArithmeticError:agree=False
                 if agree:
                     offer['priceCurrency']=code
-                    p.setdefault('_field_sources',{})['/offers/priceCurrency']={'capture_path':'/product:price:currency' if meta.get('product:price:currency') else '/og:price:currency','_capture':meta['_capture']}
+                    p.setdefault('_field_sources',{})['/offers/priceCurrency']={'capture_path':f'/{space}:price:currency','_capture':meta['_capture']}
     if owner is not None:
         dom={}
         if sku:dom['sku']=sku
