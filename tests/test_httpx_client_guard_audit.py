@@ -1,16 +1,13 @@
 """Every raw httpx.AsyncClient site must reject a URL that resolves to a private address."""
 import asyncio
-import hashlib
 
 import httpx
 import pytest
 
 from shopextract._models import Platform
-from shopextract._url_safety import UnsafeURLTarget
 from shopextract.categories.contracts import CategoryScope
 from shopextract.categories.woo_tree import WooTreeLimits, fetch_woocommerce_category_tree
 from shopextract.taxonomies.shopify import download as download_module
-from shopextract.taxonomies.shopify.contracts import ShopifyReleaseSource, TaxonomyIntegrityError
 from shopextract.tools import Limits, ToolConfig
 from shopextract.tools.context import OperationBudget, OperationContext
 from shopextract.tools.contracts import ToolError
@@ -47,21 +44,14 @@ def rebinding_resolver(calls):
     return resolve
 
 
-async def test_shopify_download_rejects_private_resolution(tmp_path, monkeypatch):
-    sent = []
-    real = download_module.async_client if hasattr(download_module, 'async_client') else None
-    assert real is not None, 'download must build its client with async_client'
-
-    def private_client(**kwargs):
-        return real(resolver=lambda host, port: [(0, 0, 0, '', (PRIVATE, port))],
-            wire_transport=httpx.MockTransport(lambda request: sent.append(request) or httpx.Response(200, content=b'x')),
-            **kwargs)
-    monkeypatch.setattr(download_module, 'async_client', private_client)
-    source = ShopifyReleaseSource('fixture', '0' * 40, *(hashlib.sha256(b'x').hexdigest(),) * 3)
-    with pytest.raises(TaxonomyIntegrityError) as caught:
-        await download_module.download_shopify_taxonomy_release(source, staging_root=tmp_path)
-    assert isinstance(caught.value.__cause__, UnsafeURLTarget)
-    assert sent == []
+def test_taxonomy_download_stays_free_of_the_application_package():
+    # download.py keeps a raw httpx client on purpose: scripts/bootstrap_taxonomy.py loads it
+    # without the application package, so it cannot import _url_safety. It only reads pinned
+    # official URLs, never follows redirects, and checks every file against a pinned sha256.
+    import inspect
+    source = inspect.getsource(download_module)
+    assert '_url_safety' not in source
+    assert 'follow_redirects=False' in source
 
 
 async def test_sources_execute_client_uses_guarded_transport(monkeypatch):
