@@ -167,6 +167,10 @@ def test_fragment_only_url_is_not_the_page_url(href):
     ('<meta itemprop="availability" content="in_stock">', True),
     ('<meta itemprop="availability" content="InStock">', True),
     ('<span itemprop="availability">Out of stock</span>', False),
+    ('<span itemprop="availability">Limited availability</span>', True),
+    ('<span itemprop="availability">Online only</span>', True),
+    ('<link itemprop="availability" href="http://schema.org/LimitedAvailability">', True),
+    ('<link itemprop="availability" href="http://schema.org/OnlineOnly">', True),
 ])
 def test_visible_availability_text_is_understood(stated, expected):
     body = product().replace(offer(), offer(extra=stated))
