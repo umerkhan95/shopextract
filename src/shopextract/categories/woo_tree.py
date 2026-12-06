@@ -462,6 +462,7 @@ async def fetch_woocommerce_category_tree(
 
     seen, reasons, number = set(), set(), 1
     try:
+        # Guarded: GuardedTransport authorizes every request; a caller wire_transport only skips socket pinning.
         async with httpx.AsyncClient(transport=transport, trust_env=False,
             follow_redirects=False, timeout=None, headers={'User-Agent': 'ShopExtract/0.1.2'}) as client:
             while True:

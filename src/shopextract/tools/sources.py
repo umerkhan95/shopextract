@@ -32,6 +32,7 @@ class GuardedSources:
             policy=NativeReadPolicy(category_mode=self.category_config is not None and self.category_config.options.limits.terms > 0,
                 shopify_endpoint=self.shopify_storefront.endpoint if self.shopify_storefront else None))
         try:
+            # Guarded: GuardedTransport authorizes and pins every request (tests/test_httpx_client_guard_audit.py).
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                     follow_redirects=False, timeout=10, headers={'User-Agent': 'ShopExtract/0.1.2'}) as client:
                 norm, _ = await self.guard.authorize(url, context)
@@ -181,6 +182,7 @@ class GuardedSources:
                 if platform==Platform.SHOPIFY and self.shopify_storefront is not None:
                     from ..extractors.shopify_taxonomy import supplement_categories
                     from ..extractors._storefront import stateless_cookies
+                    # Guarded: the lease borrows the same GuardedTransport.
                     async with httpx.AsyncClient(transport=_TransportLease(transport),trust_env=False,
                             follow_redirects=False,timeout=10,cookies=stateless_cookies(),
                             headers={'User-Agent':'ShopExtract/0.1.2'}) as category_client:
