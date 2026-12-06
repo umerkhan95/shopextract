@@ -153,6 +153,15 @@ def test_missing_url_is_not_proof_of_ownership():
     assert [p['name'] for p in parse(page(product() + related)).products] == ['One Temperature Iron']
 
 
+@pytest.mark.parametrize('href', ['#', '#reviews', ' # '])
+def test_fragment_only_url_is_not_the_page_url(href):
+    related = product('Carousel Steamer', price='9.99').replace(
+        f'<meta itemprop="url" content="{URL}">', f'<a itemprop="url" href="{href}">more</a>')
+    result = parse(page(product(url='') + related))
+    assert result.products == []
+    assert [d['code'] for d in result.diagnostics] == ['ambiguous_microdata']
+
+
 @pytest.mark.parametrize('stated,expected', [
     ('<span itemprop="availability">In stock</span>', True),
     ('<meta itemprop="availability" content="in_stock">', True),

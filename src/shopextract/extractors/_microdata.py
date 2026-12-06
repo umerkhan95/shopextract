@@ -133,7 +133,9 @@ def _is_candidate(node) -> bool:
 
 
 def _declared_url(properties, url) -> str:
-    return _join(url, own) if (own := _first(properties, 'url')) else ''
+    own = _first(properties, 'url')
+    # A bare fragment joins to the page itself but names no product.
+    return '' if not own or own.lstrip().startswith('#') else _join(url, own)
 
 
 def _product(properties, url) -> dict | None:
