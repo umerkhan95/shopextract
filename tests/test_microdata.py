@@ -57,6 +57,21 @@ def test_microdata_product_is_extracted_with_identity_and_price():
     assert item.product_url == URL
 
 
+@pytest.mark.parametrize('field', ['name', 'description'])
+def test_review_nested_inside_text_property_is_not_part_of_its_text(field):
+    html = page(product().replace(
+        '<div itemprop="description">Ceramic soleplate</div>',
+        '<div itemprop="description">Ceramic soleplate <div itemprop="review" itemscope '
+        'itemtype="http://schema.org/Review"><span itemprop="author">Jane</span> '
+        '<span itemprop="reviewBody">Loved it</span></div> Steam burst</div>')
+        .replace('<span itemprop="name">One Temperature Iron</span>',
+                 '<span itemprop="name">One Temperature Iron <span itemprop="review" itemscope>'
+                 '<span itemprop="author">Jane</span></span></span>'))
+    raw = parse(html).products[0]
+    assert raw[field] == {'name': 'One Temperature Iron', 'description': 'Ceramic soleplate Steam burst'}[field]
+    assert 'Jane' not in str(raw) and 'Loved' not in str(raw)
+
+
 def test_missing_availability_is_a_default_not_an_observation():
     item = normalized(parse(page(product())).products[0])
     assert item.in_stock is True
