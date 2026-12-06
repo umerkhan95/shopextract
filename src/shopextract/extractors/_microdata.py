@@ -69,8 +69,8 @@ def _value(node) -> str:
 
 
 def _first(properties, name) -> str:
-    for node in properties.get(name, ()):
-        if not node.has_attr('itemscope'):
+    for node in properties.get(name, ()):  # a price is read from an attribute, never from visible text
+        if not node.has_attr('itemscope') and (not name.lower().endswith('price') or node.has_attr('content') or node.has_attr('value')):
             value = _value(node)
             if value:
                 return value

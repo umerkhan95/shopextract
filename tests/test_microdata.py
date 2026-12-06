@@ -118,6 +118,13 @@ OG = ('<meta property="og:type" content="product"><meta property="og:title" cont
       '<meta property="product:price:amount" content="43.49">')
 
 
+@pytest.mark.parametrize('markup', ['<span itemprop="price">1.299</span> €', '<span itemprop="price">43.49</span>'])
+def test_visible_price_text_is_not_a_machine_price(markup):
+    html = product().replace('<meta content="43.49" itemprop="price">', markup)
+    result = parse(page(html, OG.replace('43.49', '1299.00')))
+    assert normalized(result.products[0]).price == Decimal('1299.00')
+
+
 @pytest.mark.parametrize('price', ['43,49 €', '43,49', 'NaN', 'Infinity', '-1', '0', '0.00'])
 def test_unparseable_price_does_not_override_open_graph(price):
     result = parse(page(product(price=price), OG))
