@@ -9,7 +9,7 @@ import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Mapping
 
 from .._models import Product
 from .._resolution import resolution_references
@@ -47,6 +47,55 @@ def _text(value: object) -> str:
     return " ".join(unicodedata.normalize("NFKC", str(value or "")).casefold().split())
 
 
+_MODEL_CODE_RE = re.compile(
+    r"(?<![A-Z0-9])(?P<prefix>[A-Z]{1,6})(?P<separator>[-/ ]?)(?P<suffix>\d[A-Z0-9]{1,10}(?:/[A-Z0-9]{1,8})?)(?![A-Z0-9])",
+    re.IGNORECASE,
+)
+_NON_MODEL_PREFIXES = {"AIR", "FRYER", "MODEL", "SERIES", "TV", "HD", "FHD", "UHD", "LCD", "LED", "OLED"}
+_CAPACITY_CUE_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:GB|TB|MB|ML|KG|KW|KWH|WH|W|V|HZ|L|LITRES?|LITERS?)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_model_codes(product: Mapping[str, object]) -> frozenset[str]:
+    """Return conservative normalized model-code tokens from title and SKU.
+
+    Separators are removed for comparison, so ``AG-2017`` and ``AG2017``
+    agree. Candidates need both letters and at least two digits; common size,
+    capacity, and power cues are discarded. The function never infers codes
+    from brand, vendor, or product URL text.
+    """
+    if not isinstance(product, Mapping):
+        raise TypeError("product must be a mapping")
+    result: set[str] = set()
+    for field_name in ("title", "sku"):
+        source = unicodedata.normalize("NFKC", str(product.get(field_name) or "")).upper()
+        for match in _MODEL_CODE_RE.finditer(source):
+            prefix = match.group("prefix")
+            separator = match.group("separator")
+            if prefix in _NON_MODEL_PREFIXES:
+                continue
+            # Space-delimited codes in titles are ambiguous; accept only
+            # short acronym prefixes such as ``QX 900``. Compact codes also
+            # use short letter prefixes; explicit hyphen/slash forms may be
+            # longer (for example ``HAF-4LMB0``).
+            if separator == " " and len(prefix) > 3:
+                continue
+            if separator == " " and re.fullmatch(r"(?:19|20)\d{2}", match.group("suffix")):
+                continue
+            if not separator and len(prefix) > 4:
+                continue
+            token = match.group(0)
+            if _CAPACITY_CUE_RE.search(token):
+                continue
+            canonical = re.sub(r"[^A-Z0-9]", "", token)
+            if (len(canonical) >= 4 and any(char.isalpha() for char in canonical)
+                    and sum(char.isdigit() for char in canonical) >= 2):
+                result.add(canonical)
+    return frozenset(result)
+
+
 def _gtin(value: object) -> str:
     digits = re.sub(r"[\s-]", "", str(value or ""))
     if not digits.isascii() or not digits.isdigit() or len(digits) not in (8, 12, 13, 14) or not int(digits):
@@ -82,9 +131,12 @@ def normalized_attributes(product: Product | dict) -> dict[str, str]:
             match = re.search(rf"\b(\d+(?:\.\d+)?)\s*(gb|tb|mb)\s*(?:{cues})\b", title)
         if match:
             result.setdefault(key, match.group(1) + match.group(2))
-    capacities = re.findall(r"\b(\d+(?:\.\d+)?)\s*(gb|tb|mb|ml|kg|litres?|liters?)\b", title)
+    capacities = re.findall(r"\b(\d+(?:\.\d+)?)\s*(gb|tb|mb|ml|kg|l|litres?|liters?)\b", title)
     if capacities:
         result["title_capacity"] = ",".join(sorted(n + unit for n, unit in capacities))
+    for name,words in [('title_color',('taupe','white','black','blue','red','green','navy','beige')),('title_function',('shampoo','conditioner'))]:
+        values=sorted({word for word in words if re.search(r'\b'+word+r'\b',title)})
+        if values:result[name]=','.join(values)
     pack = re.search(r"\b(?:pack of|set of)\s*(\d+)\b|\b(\d+)\s*[- ]?\s*(?:pack|pk)\b", title)
     if pack:
         result.setdefault("pack_quantity", pack.group(1) or pack.group(2))
@@ -110,6 +162,30 @@ def _classify_match(a: Product | dict, b: Product | dict, *, threshold: float = 
     if a.get("condition") and b.get("condition") and _text(a["condition"]) != _text(b["condition"]):
         conflicts.append("condition differs")
     evidence = []
+    model_codes_a, model_codes_b = extract_model_codes(a), extract_model_codes(b)
+    if model_codes_a and model_codes_b:
+        if len(model_codes_a) > 1 or len(model_codes_b) > 1:
+            overlap = model_codes_a & model_codes_b
+            conflicts.append(
+                "ambiguous model codes: "
+                f"{','.join(sorted(model_codes_a))} vs {','.join(sorted(model_codes_b))}"
+            )
+            if overlap:
+                return MatchDecision(
+                    MatchRelation.UNCERTAIN,
+                    0.5,
+                    ["overlapping ambiguous model-code candidates"],
+                    conflicts,
+                    True,
+                )
+            return MatchDecision(MatchRelation.UNMATCHED, 0.0, [], conflicts)
+        if model_codes_a != model_codes_b:
+            conflicts.append(
+                "model codes differ: "
+                f"{','.join(sorted(model_codes_a))} != {','.join(sorted(model_codes_b))}"
+            )
+            return MatchDecision(MatchRelation.UNMATCHED, 0.0, [], conflicts)
+        evidence.append("model code agrees: " + ",".join(sorted(model_codes_a)))
     ga = _gtin(a.get("gtin") or a.get("ean") or a.get("upc"))
     gb = _gtin(b.get("gtin") or b.get("ean") or b.get("upc"))
     approved = False
@@ -180,12 +256,15 @@ def _classify_match(a: Product | dict, b: Product | dict, *, threshold: float = 
     if pack_conflict or aa.get("bundle") != ab.get("bundle"):
         return MatchDecision(MatchRelation.BUNDLE, 0.7, evidence or ["title candidate"], conflicts +
                              (["bundle composition differs or unknown"] if not pack_conflict else []), True)
+    variant_keys = {"memory", "storage", "capacity", "title_capacity", "color", "size"}
     if conflicts:
-        variant_keys = {"memory", "storage", "capacity", "title_capacity", "color", "size"}
         variant_conflict = any(c.split(":")[0] in variant_keys for c in conflicts)
         relation = MatchRelation.VARIANT if variant_conflict and "brand differs" not in conflicts else MatchRelation.UNCERTAIN
         return MatchDecision(relation, 0.7, evidence or ["title candidate"], conflicts, True)
-    if missing:
+    # A shared model code covers attributes one listing omits, but not a variant
+    # axis: one model code is sold in several memory, colour or size variants.
+    strong_model_code = any(item.startswith("model code agrees:") for item in evidence)
+    if missing and (not strong_model_code or variant_keys & set(missing)):
         return MatchDecision(MatchRelation.UNCERTAIN, 0.5, evidence or ["title candidate"],
                              ["missing attributes: " + ", ".join(missing)], True)
     if evidence:
@@ -214,7 +293,8 @@ SemanticCandidates = Callable[[dict, list[dict]], Iterable[int]]
 
 def match_products(products_a: list[Product | dict], products_b: list[Product | dict], *,
                    threshold: float = 0.8, publisher_aliases: dict[str, list[str]] | None = None,
-                   semantic_candidates: SemanticCandidates | None = None) -> list[MatchDecision]:
+                   semantic_candidates: SemanticCandidates | None = None,
+                   semantic_candidate_indices: list[list[int]] | None = None) -> list[MatchDecision]:
     """Report all related candidates and unmatched records, reserving unique exact pairs.
 
     Ambiguous exact edges require review. Semantic callbacks run only for sources
@@ -222,6 +302,12 @@ def match_products(products_a: list[Product | dict], products_b: list[Product | 
     """
     if not 0 <= threshold <= 1:
         raise ValueError("threshold must be between 0 and 1")
+    if semantic_candidate_indices is not None:
+        if semantic_candidates is not None or len(semantic_candidate_indices) != len(products_a):
+            raise ValueError("Invalid semantic candidate rows")
+        if any(not isinstance(row, list) or any(type(j) is not int or not 0 <= j < len(products_b) for j in row)
+               for row in semantic_candidate_indices):
+            raise ValueError("Semantic candidate index outside target catalog")
     report = []
     for i, a in enumerate(products_a):
         candidates = []
@@ -233,8 +319,9 @@ def match_products(products_a: list[Product | dict], products_b: list[Product | 
         exact = [d for d in candidates if d.relation == MatchRelation.EXACT]
         if exact:
             candidates = exact
-        if not candidates and semantic_candidates:
-            for j in dict.fromkeys(semantic_candidates(_record(a), [_record(b) for b in products_b])):
+        if not candidates and (semantic_candidates or semantic_candidate_indices is not None):
+            indices = semantic_candidate_indices[i] if semantic_candidate_indices is not None else semantic_candidates(_record(a), [_record(b) for b in products_b])
+            for j in dict.fromkeys(indices):
                 if not isinstance(j, int) or not 0 <= j < len(products_b):
                     raise ValueError("Semantic candidate index outside target catalog")
                 d = _classify_match(a, products_b[j], threshold=threshold, publisher_aliases=publisher_aliases)

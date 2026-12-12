@@ -1,26 +1,32 @@
 """Unified crawl extractor -- one crawl, all extraction layers.
 
 Extracts from every available data layer:
-  Layer 1: JSON-LD from result.html
+  Layer 1: JSON-LD, then schema.org microdata, from result.html
   Layer 2: OG tags from result.metadata + result.html
   Layer 3: Price/title from result.markdown
   Layer 4: Best image from result.media
 
-httpx fast path: fetches HTML via httpx first. If JSON-LD yields a product
-with both price and image, returns immediately (no browser).
+httpx fast path: fetches HTML via httpx first. If structured data yields a
+product with both price and image, returns immediately (no browser).
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import re
+from urllib.parse import urljoin
 from typing import Any
 
 import httpx
 
 from . import _markdown_price as markdown_price_extractor
 from .._models import ExtractorResult
+from .._execution import browser_allowed
 from .._capture import capture
+from .._structured_html import extract_structured_products, StructuredHTMLResult, coverage_issues, CLEANUP_CODES, FALLTHROUGH_CODES
+from .._product_admission import has_product_evidence, crawl_document_allowed
+
 from ._browser import (
     DEFAULT_HEADERS,
     StealthLevel,
@@ -29,13 +35,28 @@ from ._browser import (
     get_crawler_strategy,
     get_default_user_agent,
 )
+from .._url_safety import (
+    UnsafeURLTarget,
+    ValidatingProxy,
+    async_client,
+    operator_allows_private_urls,
+    require_guarded_client,
+    validate_client_url,
+    validate_url_target,
+)
 from ._opengraph import OpenGraphExtractor
 from ._schema_org import SchemaOrgExtractor
+from ._product_html import enrich_product_html, usable_image
 
 logger = logging.getLogger(__name__)
 
 _MIN_IMAGE_SCORE = 3
 _MAX_RESPONSE_SIZE = 10 * 1024 * 1024
+
+
+def _causes(diagnostics) -> str:
+    """Coverage codes plus any fallthrough code, so a stated cause is never dropped."""
+    return '; '.join(dict.fromkeys(d['code'] for d in diagnostics if d['code'] not in CLEANUP_CODES))
 
 
 class UnifiedCrawlExtractor:
@@ -50,41 +71,67 @@ class UnifiedCrawlExtractor:
     ):
         self._stealth_level = stealth_level
         self._http_client = http_client
+        if http_client is not None:
+            require_guarded_client(http_client)
 
     async def extract(self, shop_url: str) -> ExtractorResult:
         """Extract product data from a single URL."""
         url = shop_url
+        from .._execution import record_progress_attempt,record_progress_rows
+        record_progress_attempt(url)
         html = await self._fetch_html_httpx(url)
         if html:
-            products = self._extract_structured_from_html(html, getattr(html, "source_url", url))
+            parsed = extract_structured_products(html, getattr(html, "source_url", url))
+            products = parsed.products
+            record_progress_rows(products,url)
+            issues = coverage_issues(parsed.diagnostics)
+            if issues:
+                return ExtractorResult(products=products,complete=False,error=_causes(parsed.diagnostics))
             for product in products:
                 if "_capture" in product and hasattr(html, "observed_at"):
                     product["_capture"]["at"] = html.observed_at.isoformat()
             if products and all(self._has_price_and_image(p) for p in products):
                 return ExtractorResult(products=products)
             httpx_products = products
+            ambiguous = _causes([d for d in parsed.diagnostics if d['code'] in FALLTHROUGH_CODES])
         else:
             httpx_products = []
+            ambiguous = ''
 
-        browser_products = await self._extract_with_browser(url)
+        def empty():
+            # Fallthrough diagnostics are not coverage issues, but an empty result must still say why.
+            if ambiguous:return ExtractorResult(products=[],complete=False,error=ambiguous)
+            return ExtractorResult(products=[])
+
+        if not browser_allowed():
+            return ExtractorResult(products=httpx_products) if httpx_products else empty()
+
+        browser_parsed = await self._extract_with_browser(url,include_diagnostics=True)
+        browser_products = browser_parsed.products
+        ambiguous = ambiguous or _causes([d for d in browser_parsed.diagnostics if d['code'] in FALLTHROUGH_CODES])
+        if browser_products:record_progress_rows(browser_products,url)
+        issues = coverage_issues(browser_parsed.diagnostics)
+        if issues:
+            return ExtractorResult(products=browser_products or httpx_products,complete=False,error=_causes(browser_parsed.diagnostics))
         if browser_products:
             return ExtractorResult(products=browser_products)
 
         if httpx_products:
             return ExtractorResult(products=httpx_products)
 
-        return ExtractorResult(products=[])
+        return empty()
 
     async def extract_batch(self, urls: list[str]) -> ExtractorResult:
         """Extract from multiple URLs using a single browser via arun_many()."""
         if not urls:
             return ExtractorResult(products=[])
 
+        from .._execution import record_progress_rows
         from crawl4ai import AsyncWebCrawler
         from crawl4ai.async_dispatcher import MemoryAdaptiveDispatcher
 
-        browser_config = get_browser_config(self._stealth_level)
-        crawl_config = get_crawl_config(stealth_level=self._stealth_level, scan_full_page=True)
+        for url in urls:
+            await validate_url_target(url, allow_private=operator_allows_private_urls())
         dispatcher = MemoryAdaptiveDispatcher(
             max_session_permit=5,
             memory_threshold_percent=70.0,
@@ -94,17 +141,31 @@ class UnifiedCrawlExtractor:
         error: str | None = None
 
         try:
-            crawler_strategy = get_crawler_strategy(self._stealth_level, browser_config)
-            async with AsyncWebCrawler(
-                config=browser_config,
-                crawler_strategy=crawler_strategy,
-            ) as crawler:
-                results = await crawler.arun_many(urls=urls, config=crawl_config, dispatcher=dispatcher)
-                for result in results:
-                    if not result.success:
-                        continue
-                    products = self._extract_from_crawl_result(result, result.url)
-                    all_products.extend(products)
+            async with ValidatingProxy() as proxy:
+                browser_config = get_browser_config(self._stealth_level)
+                crawl_config = get_crawl_config(
+                    stealth_level=self._stealth_level,
+                    scan_full_page=True,
+                    proxy_config=proxy.crawl4ai_config,
+                )
+                crawler_strategy = get_crawler_strategy(self._stealth_level, browser_config)
+                async with AsyncWebCrawler(
+                    config=browser_config,
+                    crawler_strategy=crawler_strategy,
+                ) as crawler:
+                    results = await crawler.arun_many(urls=urls, config=crawl_config, dispatcher=dispatcher)
+                    for result in results:
+                        if not crawl_document_allowed(result):
+                            error = "Browser document failed HTTP/product admission"
+                            continue
+                        parsed = self._extract_from_crawl_result(result, result.url,include_diagnostics=True)
+                        products=parsed.products
+                        if products:record_progress_rows(products,result.url)
+                        issues=coverage_issues(parsed.diagnostics)
+                        if issues:error=_causes(parsed.diagnostics)
+                        if not products:
+                            error = f"{_causes(parsed.diagnostics) or 'Browser document has no admitted product evidence'}: {result.url}"
+                        all_products.extend(products)
         except Exception as e:
             logger.exception("Batch unified crawl failed: %s", e)
             error = str(e)
@@ -116,11 +177,17 @@ class UnifiedCrawlExtractor:
     async def _fetch_html_httpx(self, url: str) -> str | None:
         try:
             headers = {**DEFAULT_HEADERS, "User-Agent": get_default_user_agent()}
-            client = self._http_client or httpx.AsyncClient(
+            client = self._http_client or async_client(
                 follow_redirects=True, timeout=30.0, headers=headers,
             )
             try:
-                response = await client.get(url)
+                await validate_client_url(url, client)
+                try:
+                    response = await client.get(url)
+                except UnsafeURLTarget as exc:
+                    # The guarded transport rejected a redirect hop.
+                    logger.debug("httpx redirect rejected for %s: %s", url, exc)
+                    return None
                 response.raise_for_status()
 
                 content_length = int(response.headers.get("content-length", 0))
@@ -146,24 +213,14 @@ class UnifiedCrawlExtractor:
 
     @staticmethod
     def _extract_structured_from_html(html: str, url: str, *, include_categories=False) -> list[dict]:
-        products = SchemaOrgExtractor.extract_from_html(html, url)
-        if products:
-            og_list = OpenGraphExtractor.extract_from_html(html, url, include_categories=include_categories)
-            if og_list:
-                og = og_list[0]
-                for product in products:
-                    _fill_gaps_from_og(product, og)
-            return products
-
-        og_list = OpenGraphExtractor.extract_from_html(html, url, include_categories=include_categories)
-        if og_list:
-            return og_list
-
-        return []
+        return extract_structured_products(html,url,include_categories=include_categories).products
 
     # -- Browser path ---------------------------------------------------------
 
-    async def _extract_with_browser(self, url: str) -> list[dict]:
+    async def _extract_with_browser(self, url: str, *, include_diagnostics=False):
+        await validate_url_target(url, allow_private=operator_allows_private_urls())
+        diagnostics=[]
+        def finish(products):return StructuredHTMLResult(products,diagnostics) if include_diagnostics else products
         from crawl4ai import AsyncWebCrawler
 
         levels = [
@@ -172,38 +229,43 @@ class UnifiedCrawlExtractor:
         ]
 
         if not levels:
-            return []
+            return finish([])
 
         max_level = levels[-1]
-        browser_config = get_browser_config(max_level)
-        crawler_strategy = get_crawler_strategy(max_level, browser_config)
-
         try:
-            async with AsyncWebCrawler(
-                config=browser_config,
-                crawler_strategy=crawler_strategy,
-            ) as crawler:
-                for level in levels:
-                    crawl_config = get_crawl_config(stealth_level=level, scan_full_page=True)
-                    try:
-                        result = await crawler.arun(url=url, config=crawl_config)
-                        if not result.success:
+            async with ValidatingProxy() as proxy:
+                browser_config = get_browser_config(max_level)
+                crawler_strategy = get_crawler_strategy(max_level, browser_config)
+                async with AsyncWebCrawler(
+                    config=browser_config,
+                    crawler_strategy=crawler_strategy,
+                ) as crawler:
+                    for level in levels:
+                        crawl_config = get_crawl_config(
+                            stealth_level=level,
+                            scan_full_page=True,
+                            proxy_config=proxy.crawl4ai_config,
+                        )
+                        try:
+                            result = await crawler.arun(url=url, config=crawl_config)
+                            if not crawl_document_allowed(result):
+                                continue
+                            parsed = self._extract_from_crawl_result(result, getattr(result, "url", None) or url,include_diagnostics=True)
+                            products=parsed.products;diagnostics.extend(parsed.diagnostics)
+                            if products:
+                                return finish(products)
+                        except Exception as e:
+                            logger.debug("Browser crawl at stealth level %s failed for %s: %s", level.value, url, e)
                             continue
-                        products = self._extract_from_crawl_result(result, getattr(result, "url", None) or url)
-                        if products:
-                            return products
-                    except Exception as e:
-                        logger.debug("Browser crawl at stealth level %s failed for %s: %s", level.value, url, e)
-                        continue
         except Exception as e:
             logger.warning("Browser startup error for %s: %s", url, e)
 
-        return []
+        return finish([])
 
     # -- Core extraction from CrawlResult -------------------------------------
 
     @staticmethod
-    def _extract_from_crawl_result(result: Any, url: str) -> list[dict]:
+    def _extract_from_crawl_result(result: Any, url: str, *, include_diagnostics=False):
         url = getattr(result, "url", None) or url
         html = getattr(result, "html", "") or ""
         metadata = getattr(result, "metadata", {}) or {}
@@ -221,8 +283,9 @@ class UnifiedCrawlExtractor:
 
         media = getattr(result, "media", {}) or {}
 
-        # Layer 1: JSON-LD
-        products = SchemaOrgExtractor.extract_from_html(html, url) if html else []
+        parsed=extract_structured_products(html,url) if html else StructuredHTMLResult([],[])
+        def finish(products):return StructuredHTMLResult(products,parsed.diagnostics) if include_diagnostics else products
+        products=parsed.products
 
         # Layer 2: OG tags
         og_from_meta = OpenGraphExtractor.from_metadata(metadata) if metadata else []
@@ -239,14 +302,59 @@ class UnifiedCrawlExtractor:
         best_image = _extract_best_image(media)
 
         if products:
-            products = _deduplicate_products(products)
-            for product in products:
-                if og:
-                    _fill_gaps_from_og(product, og)
-                _fill_gaps_from_markdown(product, md_data)
-                if best_image:
-                    _fill_image(product, best_image)
-            return products
+            matches=[p for p in products if p.get('url')==url or p.get('@id')==url]
+            owner=matches[0] if len(matches)==1 else products[0] if len(products)==1 else None
+            if owner is not None:
+                schema='name' in owner
+                selected_image=og.get('og:image') or best_image
+                if selected_image and ('/placeholder/' in selected_image.lower() or selected_image.startswith('data:')):selected_image=best_image
+                offers=owner.get('offers') or {}
+                structured_offer=offers[0] if isinstance(offers,list) else offers
+                contexts=[v for v in [structured_offer.get('priceCurrency') if isinstance(structured_offer,dict) else None,
+                    metadata.get('product:price:currency'),metadata.get('og:price:currency'),
+                    og.get('product:price:currency'),og.get('og:price:currency')] if v]
+                contexts=[v.strip().upper() if isinstance(v,str) else v for v in contexts]
+                context=contexts[0] if contexts else None
+                md_data=markdown_price_extractor.extract(md_text,url,currency=context) if md_text else {}
+                from .._normalization import Normalizer
+                authorities=contexts+([md_data['currency']] if md_data.get('currency') else [])
+                n=Normalizer({str(i):v for i,v in enumerate(authorities)})
+                currency=n.currency('currency',*['/'+str(i) for i in range(len(authorities))]) if authorities else ''
+                # A found explicit markdown currency conflicting with context is unresolved.
+                explicit=markdown_price_extractor.extract(md_text,url) if md_text else {}
+                if explicit.get('currency') and context and explicit['currency']!=context:currency=''
+                if authorities and (not currency or len(set(authorities))>1):
+                    parsed.diagnostics.append({'code':'currency_conflict','message':'Captured rendered currency authorities conflict or are invalid'})
+                prices=[mapping[k] for mapping in (metadata,og) for k in ('product:price:amount','og:price:amount') if k in mapping and mapping[k] is not None]
+                rendered={'metadata':metadata,'markdown':md_text,'price':prices[0] if prices else md_data.get('price'),
+                          'currency':currency,'image':urljoin(url,selected_image) if selected_image else None,
+                          'description':og.get('og:description'),'url':og.get('og:url')}
+                source=capture({'rendered':rendered},url,'browser_rendered',excerpt=md_text or None)['_capture']
+                def put(path,value,source_key):
+                    parts=path[1:].split('/');target=owner
+                    for token in parts[:-1]:target=target[int(token)] if isinstance(target,list) else target.setdefault(token,{})
+                    target[parts[-1]]=value
+                    owner.setdefault('_field_sources',{})[path]={'capture_path':'/rendered/'+source_key,'_capture':source}
+                for key,field in [('description','description' if schema else 'og:description'),('url','url' if schema else 'og:url')]:
+                    if rendered[key] and not owner.get(field):put('/'+field,rendered[key],key)
+                if rendered['image'] and not (owner.get('image') or owner.get('og:image')):put('/image' if schema else '/og:image',rendered['image'],'image')
+                if schema:
+                    offers=owner.get('offers')
+                    if not offers:owner['offers']={};offers=owner['offers']
+                    offer=offers[0] if isinstance(offers,list) else offers
+                    prefix='/offers/0' if isinstance(offers,list) else '/offers'
+                    if isinstance(offer,dict):
+                        if 'price' not in offer and rendered['price'] is not None:put(prefix+'/price',rendered['price'],'price')
+                        if contexts and not currency:
+                            offer['priceCurrency']=''
+                        elif not offer.get('priceCurrency') and currency:put(prefix+'/priceCurrency',currency,'currency')
+                else:
+                    if not any(k in owner for k in ('og:price:amount','product:price:amount')) and rendered['price'] is not None:put('/product:price:amount',rendered['price'],'price')
+                    if contexts and not currency:
+                        for key in ('product:price:currency','og:price:currency'):
+                            if key in owner:owner[key]=''
+                    elif not owner.get('product:price:currency') and currency:put('/product:price:currency',currency,'currency')
+            return finish(products)
 
         if og or md_data:
             product: dict = {}
@@ -256,14 +364,14 @@ class UnifiedCrawlExtractor:
             if best_image:
                 _fill_image(product, best_image)
             if product and _has_product_signal(product, og):
-                return [product]
+                return finish([product])
 
-        return []
+        return finish([])
 
     @staticmethod
     def _has_price_and_image(product: dict) -> bool:
         has_price = bool(_get_price(product))
-        has_image = bool(product.get("image") or product.get("og:image"))
+        has_image = usable_image(product.get("image")) or usable_image(product.get("og:image"))
         return has_price and has_image
 
 
@@ -327,7 +435,7 @@ def _fill_gaps_from_markdown(product: dict, md_data: dict) -> None:
 
 
 def _fill_image(product: dict, image_url: str) -> None:
-    if not product.get("image") and not product.get("og:image"):
+    if usable_image(image_url) and not usable_image(product.get("image")) and not usable_image(product.get("og:image")):
         product["og:image"] = image_url
 
 
@@ -343,7 +451,7 @@ def _extract_best_image(media: dict | list) -> str | None:
 
     scored = [
         img for img in images
-        if isinstance(img, dict) and img.get("src") and isinstance(img.get("score", 0), (int, float))
+        if isinstance(img, dict) and usable_image(img.get("src")) and isinstance(img.get("score", 0), (int, float))
     ]
     if not scored:
         return None
@@ -356,16 +464,7 @@ def _extract_best_image(media: dict | list) -> str | None:
 
 
 def _has_product_signal(product: dict, og: dict) -> bool:
-    og_type = og.get("og:type", "").lower() if og else ""
-    if "product" in og_type:
-        return True
-    for key in ("og:price:amount", "product:price:amount"):
-        val = product.get(key) or (og.get(key) if og else None)
-        if val and str(val).strip() and str(val).strip() != "0":
-            return True
-    if product.get("price"):
-        return True
-    return False
+    return has_product_evidence({**og, **product})
 
 
 def _deduplicate_products(products: list[dict]) -> list[dict]:

@@ -17,6 +17,7 @@ async def price_position(
     competitors: list[str],
     *,
     max_products: int = 200,
+    currency: str | None = None,
 ) -> PricePosition:
     """Find where your product's price ranks among competitor stores.
 
@@ -36,6 +37,33 @@ async def price_position(
     if not my_title or my_price is None:
         return PricePosition(product_title=my_title, my_price=my_price or 0.0)
 
+    if currency is not None:
+        from .._extract import extract
+        from .._models import SafePosition, SourceStatus
+        from .._analysis_safe import source_status
+        from .._execution import safe_error
+        import asyncio
+        prices, excluded, sources = {}, [], []
+        for url in competitors:
+            try:
+                result = await extract(url, max_urls=max_products)
+            except (TimeoutError, asyncio.CancelledError):
+                raise
+            except Exception as exc:
+                sources.append(SourceStatus(url, False, False, [safe_error(str(exc))]))
+                continue
+            sources.append(source_status(url, result))
+            match = _find_best_match(my_title, result.raw_products or [])
+            if match:
+                observed = match.get('currency')
+                observed = observed.strip().upper() if isinstance(observed, str) and observed.strip() else None
+                if observed != currency:
+                    excluded.append({'store': url, 'currency': observed})
+                    continue
+                price = get_price(match)
+                if price is not None:
+                    prices[url] = price
+        return SafePosition(_build_price_position(my_title, my_price, prices), currency, excluded, sources)
     competitor_prices = await _find_competitor_prices(
         my_title, competitors, max_products
     )
@@ -47,6 +75,7 @@ async def assortment_gaps(
     competitors: list[str],
     *,
     max_products: int = 200,
+    source_report: bool = False,
 ) -> AssortmentGaps:
     """Find categories and brands competitors have that you don't.
 
@@ -60,34 +89,60 @@ async def assortment_gaps(
     """
     from .._extract import extract
 
-    my_result = await extract(my_store, max_urls=max_products)
+    from .._analysis_safe import source_status
+    from .._models import ExtractionResult, SourceStatus
+    from .._execution import safe_error
+    import asyncio
+    sources = []
+    async def fetch(store):
+        if not source_report:
+            return await extract(store, max_urls=max_products)
+        try:
+            result = await extract(store, max_urls=max_products)
+            sources.append(source_status(store, result))
+            return result
+        except (TimeoutError, asyncio.CancelledError):
+            raise
+        except Exception as exc:
+            sources.append(SourceStatus(store, False, False, [safe_error(str(exc))]))
+            return ExtractionResult()
+    my_result = await fetch(my_store)
     my_products = my_result.raw_products or []
 
     my_cats = set(count_categories(my_products).keys())
-    my_brands = set(count_field(my_products, "vendor").keys())
+    my_brand_names = count_field(my_products, "vendor")
+    my_brand_keys = {brand.casefold() for brand in my_brand_names}
+    my_brands = set(my_brand_names)
 
     comp_cat_counts: dict[str, dict[str, int]] = {}
     comp_brand_counts: dict[str, dict[str, int]] = {}
     all_comp_cats: set[str] = set()
-    all_comp_brands: set[str] = set()
+    all_comp_brands: dict[str, str] = {}
 
     for url in competitors:
-        result = await extract(url, max_urls=max_products)
+        result = await fetch(url)
         raw = result.raw_products or []
         cats = count_categories(raw)
         brands = count_field(raw, "vendor")
         comp_cat_counts[url] = cats
         comp_brand_counts[url] = brands
         all_comp_cats.update(cats.keys())
-        all_comp_brands.update(brands.keys())
+        for brand in brands:
+            key = brand.casefold()
+            all_comp_brands[key] = min(all_comp_brands.get(key, brand), brand)
+
+    missing_brand_names = sorted(
+        brand for key, brand in all_comp_brands.items() if key not in my_brand_keys
+    )
 
     return AssortmentGaps(
         missing_categories=sorted(all_comp_cats - my_cats),
-        missing_brands=sorted(all_comp_brands - my_brands),
+        missing_brands=missing_brand_names,
         competitor_category_counts=comp_cat_counts,
         competitor_brand_counts=comp_brand_counts,
         my_categories=sorted(my_cats),
         my_brands=sorted(my_brands),
+        sources=sources,
     )
 
 
@@ -100,18 +155,22 @@ def brand_coverage(catalogs: dict[str, list[dict]]) -> dict[str, dict[str, int]]
     Returns:
         Dict mapping brand to dict of {store: count}.
     """
-    all_brands: set[str] = set()
+    displays: dict[str, str] = {}
     store_brands: dict[str, dict[str, int]] = {}
 
     for store, products in catalogs.items():
         brands = count_field(products, "vendor")
-        store_brands[store] = brands
-        all_brands.update(brands.keys())
+        normalized: dict[str, int] = {}
+        for brand, count in brands.items():
+            key = brand.casefold()
+            displays[key] = min(displays.get(key, brand), brand)
+            normalized[key] = count
+        store_brands[store] = normalized
 
     result: dict[str, dict[str, int]] = {}
-    for brand in sorted(all_brands):
+    for key, brand in sorted(displays.items(), key=lambda item: item[1]):
         result[brand] = {
-            store: store_brands[store].get(brand, 0)
+            store: store_brands[store].get(key, 0)
             for store in catalogs
         }
     return result

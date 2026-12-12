@@ -5,11 +5,14 @@ from __future__ import annotations
 import logging
 import re
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urljoin
+from html import unescape
+from urllib.parse import quote, urljoin, urlsplit
 
 from ._models import Platform, Product, Variant
 from .identity import assign_identity
 from ._normalization import Normalizer
+from ._product_admission import has_product_evidence
+from ._shopify_price import request_price_source
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +26,7 @@ def _strip_html(html: str) -> str:
     html = re.sub(r"<style[\s>].*?</style>", "", html, flags=re.IGNORECASE | re.DOTALL)
     # Strip remaining tags
     html = re.sub(r"<[^>]+>", "", html)
-    return html.strip()
+    return unescape(html).strip()
 
 
 def _validate_gtin(value: str | None) -> str | None:
@@ -80,6 +83,7 @@ def normalize(
         Platform.MAGENTO: _normalize_magento,
         Platform.SHOPWARE: _normalize_shopware,
         Platform.BIGCOMMERCE: _normalize_bigcommerce,
+        Platform.BLINKX: _normalize_blinkx,
     }
 
     normalized_data = None
@@ -88,7 +92,9 @@ def normalize(
                       or raw.get('_source') == 'google_feed'
                       or 'offers' in raw or 'og:title' in raw
                       or 'Product' in str(raw.get('@type', '')))
-    if generic_source:
+    if method == 'rendered_dom':
+        normalized_data = _normalize_rendered_dom(raw, shop_url)
+    elif generic_source:
         normalized_data = _normalize_generic(raw, shop_url)
     elif platform in normalizers:
         normalized_data = normalizers[platform](raw, shop_url)
@@ -169,7 +175,7 @@ def normalize(
 
 
 def _is_valid_product(product: Product) -> bool:
-    has_price = product.price > 0
+    has_price = product.price is not None and product.price > 0
     has_image = bool(product.image_url and product.image_url.strip())
     has_identifier = bool(product.sku) or bool(product.external_id and product.external_id.strip())
     if not has_price and not has_image and not has_identifier:
@@ -250,6 +256,20 @@ def _normalize_shopify(raw: dict, shop_url: str) -> dict | None:
     if not title:
         return None
     variants_raw = raw.get('variants', [])
+    parts = urlsplit(shop_url)
+    shop_base = ""
+    try:
+        if parts.scheme in ("http", "https") and parts.hostname:
+            host = parts.hostname
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            authority = host + (f":{parts.port}" if parts.port else "")
+            # Keep a merchant base path (/en-pk); drop a collection or product
+            # page the caller extracted from, and never the credentials.
+            base_path = re.split(r"/(?:collections|products)(?:/|$)", parts.path, maxsplit=1)[0]
+            shop_base = f"{parts.scheme}://{authority}{base_path.rstrip('/')}"
+    except ValueError:
+        pass
     images = raw.get('images', [])
     additional = [img['src'] for img in images[1:] if img.get('src')]
     image_paths = [f'/images/{i}/src' for i,img in enumerate(images) if i > 0 and img.get('src')]
@@ -263,6 +283,21 @@ def _normalize_shopify(raw: dict, shop_url: str) -> dict | None:
         stock = t.record_inputs('in_stock', stock_inputs, _shopify_stock_status(variants_raw),
                                 accepted=all(s.value is not None for s in stock_inputs),
                                 operation='Aggregate explicit variant availability/inventory')
+    price = t.money('price', '/variants/0/price')
+    compare_at_price = t.money('compare_at_price', '/variants/0/compare_at_price', default=None)
+    marker_path = request_price_source(raw)
+    if marker_path and price == 0:
+        marker = t.select(marker_path)
+        price = t.record('price', marker, None, accepted=False,
+                         reason='Explicit source says price on request; zero is a placeholder',
+                         operation='Qualify zero Shopify price using source marker')
+        stock = t.record('in_stock', marker, None, accepted=False,
+                          reason='Stock eligibility is unknown while price is on request',
+                          operation='Do not infer sellable stock from request-price placeholder')
+    if compare_at_price == 0:
+        compare_at_price = t.record('compare_at_price', '/variants/0/compare_at_price', None,
+                                    accepted=False, reason='Zero compare-at price is not a sale price',
+                                    operation='Reject zero compare-at price')
     tags = raw.get('tags', '')
     parsed_tags = [tag.strip() for tag in tags.split(',') if tag.strip()] if isinstance(tags, str) else list(tags) if tags else []
     tag_paths = ['/tags']*len(parsed_tags) if isinstance(tags, str) else [f'/tags/{i}' for i in range(len(parsed_tags))]
@@ -270,13 +305,14 @@ def _normalize_shopify(raw: dict, shop_url: str) -> dict | None:
     return t.result({
         'external_id': t.emit('external_id', '/id', default='', convert=str),
         'title': title,
-        'description': t.emit('description', '/body_html', default='', convert=_strip_html, operation='Strip HTML and whitespace'),
-        'price': t.money('price', '/variants/0/price'),
-        'compare_at_price': t.money('compare_at_price', '/variants/0/compare_at_price', default=None, truthy=True),
-        'currency': t.emit('currency', '/variants/0/price_currency', '/currency', '/_shop_currency', default='USD', truthy=True),
+        'description': t.emit('description', '/body_html', default='', convert=_strip_html, operation='Strip HTML, decode entities and whitespace'),
+        'price': price,
+        'compare_at_price': compare_at_price,
+        'currency': t.currency('currency', '/variants/0/price_currency', '/currency', '/_shop_currency'),
         'image_url': t.emit('image_url', '/images/0/src', default=''),
-        'product_url': t.emit('product_url', '/handle', default=shop_url, truthy=True,
-                              convert=lambda handle: f"{shop_url.rstrip('/')}/products/{handle}", operation='Resolve product handle using configured shop URL'),
+        'product_url': t.emit('product_url', '/handle', default=shop_base, truthy=True,
+                              convert=lambda handle: f"{shop_base}/products/{quote(str(handle), safe='-._~')}" if shop_base else "",
+                              operation='Resolve canonical Shopify product URL at the store base path'),
         'sku': t.emit('sku', '/variants/0/sku'),
         'gtin': t.emit('gtin', '/variants/0/barcode', convert=_validate_gtin, operation='Validate GTIN; pad 12-digit UPC with zero'),
         'vendor': t.emit('vendor', '/vendor'),
@@ -289,16 +325,52 @@ def _normalize_shopify(raw: dict, shop_url: str) -> dict | None:
     })
 
 
+def _woo_text(value):
+    """Woo Store API returns WordPress display text with HTML entities encoded."""
+    return unescape(value).strip() if isinstance(value,str) else value
+
+
+def _woo_variants(raw,trace):
+    key='variants' if isinstance(raw.get('variants'),list) else 'variations'
+    records=raw.get(key) or []
+    identifiers=[str(v.get('id')) for v in records if isinstance(v,dict) and v.get('id') is not None]
+    duplicates={i for i in identifiers if identifiers.count(i)>1}
+    if duplicates:raw.setdefault('_adapter_diagnostics',[]).append({'code':'duplicate_variant_id'})
+    variants=[]
+    for index,child in enumerate(records):
+        if not isinstance(child,dict) or child.get('id') is None or str(child['id']) in duplicates:continue
+        n=Normalizer(child)
+        if 'prices' in child:
+            minor=child['prices'].get('currency_minor_unit',2)
+            price=n.money('price','/prices/price',divisor=10**minor)
+        else:price=n.money('price','/price')
+        if not n.outcomes['/price'].accepted:continue
+        attrs={}
+        for name,value in (child.get('attributes') or {}).items() if isinstance(child.get('attributes'),dict) else []:
+            token=str(name).replace('~','~0').replace('/','~1')
+            attrs[name]=n.emit('attributes/'+token,'/attributes/'+token)
+        if isinstance(child.get('attributes'),list):
+            for j,a in enumerate(child['attributes']):
+                if isinstance(a,dict) and a.get('name') and 'value' in a:
+                    token=str(a['name']).replace('~','~0').replace('/','~1')
+                    attrs[a['name']]=n.emit('attributes/'+token,f'/attributes/{j}/value')
+        v=Variant(variant_id=n.emit('variant_id','/id',convert=str),title=n.emit('title','/name','/title',default='',convert=_woo_text,operation='Decode HTML entities'),
+            price=price,sku=n.emit('sku','/sku'),in_stock=n.emit('in_stock','/is_in_stock','/in_stock',default=None,convert=lambda x:x if isinstance(x,bool) else None),attributes=attrs)
+        trace.inherit(n,f'/variants/{len(variants)}',f'/{key}/{index}')
+        variants.append(v)
+    return variants
+
+
 def _normalize_woocommerce(raw: dict, shop_url: str) -> dict | None:
     t = Normalizer(raw)
-    title = t.emit('title', '/title', '/name', default='', truthy=True, convert=str.strip)
+    title = t.emit('title', '/title', '/name', default='', truthy=True, convert=_woo_text, operation='Decode HTML entities')
     if not title:
         return None
     admin = raw.get('_source') == 'woocommerce_admin_api' or (isinstance(raw.get('price'), str) and 'prices' not in raw)
     if admin:
         price = t.money('price', '/price', truthy=True)
         compare = t.money('compare_at_price', '/compare_at_price', default=None, truthy=True)
-        currency = t.emit('currency', '/currency', default='USD')
+        currency = t.currency('currency', '/currency')
     else:
         minor_unit = raw.get('prices', {}).get('currency_minor_unit', 2)
         divisor = 10**minor_unit
@@ -306,7 +378,7 @@ def _normalize_woocommerce(raw: dict, shop_url: str) -> dict | None:
         price = t.money('price', '/prices/price', divisor=divisor, operation=operation)
         compare = t.money('compare_at_price', '/prices/regular_price', default=None,
                           truthy=True, divisor=divisor, operation=operation)
-        currency = t.emit('currency', '/prices/currency_code', default='USD')
+        currency = t.currency('currency', '/prices/currency_code')
     if compare == price:
         compare = None
     images = raw.get('images', [])
@@ -323,29 +395,39 @@ def _normalize_woocommerce(raw: dict, shop_url: str) -> dict | None:
     tags_raw = raw.get('tags', [])
     if tags_raw and isinstance(tags_raw[0], dict):
         positions = [i for i,v in enumerate(tags_raw) if isinstance(v, dict)]
-        tags = [tags_raw[i].get('name', '') for i in positions]
+        tags = [_woo_text(tags_raw[i].get('name', '')) for i in positions]
         paths = [f'/tags/{i}/name' for i in positions]
     else:
         tags, paths = tags_raw, [f'/tags/{i}' for i in range(len(tags_raw))]
     categories = raw.get('categories', [])
-    if categories and isinstance(categories[0], dict):
+    invalid_categories = not isinstance(categories, list)
+    if invalid_categories:
+        category, cat_paths = [], []
+    elif categories and isinstance(categories[0], dict):
         positions = [i for i,v in enumerate(categories) if isinstance(v, dict) and v.get('name')]
-        category = [categories[i]['name'] for i in positions]
+        category = [_woo_text(categories[i]['name']) for i in positions]
         cat_paths = [f'/categories/{i}/name' for i in positions]
     else:
         category, cat_paths = categories, [f'/categories/{i}' for i in range(len(categories))]
+    brands=raw.get('brands') or []
+    names={b.get('name') for b in brands if isinstance(b,dict) and isinstance(b.get('name'),str) and b['name']}
+    if len(names)>1:raw.setdefault('_adapter_diagnostics',[]).append({'code':'brand_conflict'})
+    vendor=t.emit('vendor',f'/brands/{next((i for i,b in enumerate(brands) if isinstance(b,dict) and b.get("name") in names),0)}/name',convert=_woo_text,operation='Decode HTML entities') if len(names)==1 else None
     return t.result({
         'external_id': t.emit('external_id', '/id', default='', convert=str), 'title':title,
-        'description': t.emit('description', '/description', default='', convert=_strip_html, operation='Strip HTML and whitespace'),
+        'description': t.emit('description', '/description', default='', convert=_strip_html, operation='Strip HTML, decode entities and whitespace'),
         'price':price, 'compare_at_price':compare, 'currency':currency, 'image_url':image,
         'product_url': t.emit('product_url', '/permalink', '/product_url', default='', truthy=True),
+        'vendor':vendor,'variants':_woo_variants(raw,t),
         'sku': t.emit('sku', '/sku'),
         'gtin': t.emit('gtin', '/gtin', '/ean', '/barcode', truthy=True, convert=_validate_gtin, operation='Validate GTIN; pad 12-digit UPC with zero'),
         'mpn': t.emit('mpn', '/mpn', truthy=True),
         'in_stock': t.emit('in_stock', '/is_in_stock', default=True, convert=lambda v: v if isinstance(v, bool) else None),
-        'tags': _record_items(t, 'tags', '/tags', tags, paths, 'Project tag names'),
+        'tags': _record_items(t, 'tags', '/tags', tags, paths, 'Project tag names; decode HTML entities'),
         'additional_images':additional,
-        'category_path': _record_items(t, 'category_path', '/categories', category, cat_paths, 'Project category names'),
+        'category_path': (t.record('category_path', '/categories', [], accepted=False,
+            reason='Invalid category collection; compatibility default has no support') if invalid_categories else
+            _record_items(t, 'category_path', '/categories', category, cat_paths, 'Project category names; decode HTML entities')),
     })
 
 
@@ -385,10 +467,13 @@ def _normalize_magento_graphql(raw: dict, shop_url: str) -> dict | None:
         'external_id': t.emit('external_id', '/sku', default=''),
         'sku': t.emit('sku', '/sku'), 'title': title,
         'price': t.money('price', price_path + '/value', stringify=True),
-        'currency': t.emit('currency', price_path + '/currency', default='USD'),
+        'currency': t.currency('currency', price_path + '/currency'),
         'description': t.emit('description', '/description/html', default='',
-                              convert=_strip_html, operation='Strip HTML and whitespace'),
+                              convert=_strip_html, operation='Strip HTML, decode entities and whitespace'),
         'image_url': t.emit('image_url', '/image/url', default=''),
+        'vendor':t.emit('vendor','/brand',convert=lambda v:v if isinstance(v,str) and not v.isnumeric() else None),
+        'gtin':t.emit('gtin','/gtin',convert=_validate_gtin),
+        'additional_images':_record_items(t,'additional_images','/media_gallery',[v['url'] for v in raw.get('media_gallery',[]) if isinstance(v,dict) and v.get('url') and v['url']!=raw.get('image',{}).get('url')],[f'/media_gallery/{i}/url' for i,v in enumerate(raw.get('media_gallery',[])) if isinstance(v,dict) and v.get('url') and v['url']!=raw.get('image',{}).get('url')],'Project captured gallery URLs'),
         'product_url': product_url, 'variants': variants,
         'in_stock': t.emit('in_stock', '/stock_status', default=True,
                            convert=lambda v: {'IN_STOCK': True, 'OUT_OF_STOCK': False}.get(v),
@@ -424,11 +509,11 @@ def _normalize_shopware_store_api(raw: dict, shop_url: str) -> dict | None:
         'title': title, 'sku': t.emit('sku', '/productNumber'),
         'description': t.emit('description', '/translated/description', '/description',
                               default='', truthy=True, convert=_strip_html,
-                              operation='Strip HTML and whitespace'),
+                              operation='Strip HTML, decode entities and whitespace'),
         'price': t.money('price', '/calculatedPrice/unitPrice', stringify=True),
         'compare_at_price': t.money('compare_at_price', '/calculatedPrice/listPrice/price',
                                     default=None, stringify=True),
-        'currency': t.emit('currency', '/currency', default='EUR', truthy=True),
+        'currency': t.currency('currency', '/currency'),
         'image_url': t.emit('image_url', '/cover/media/url', default='', truthy=True),
         'product_url': t.emit('product_url', '/seoUrls/0/seoPathInfo', default=shop_url,
                               truthy=True, convert=lambda v: urljoin(shop_url.rstrip('/') + '/', v),
@@ -470,9 +555,9 @@ def _normalize_bigcommerce(raw: dict, shop_url: str) -> dict | None:
         'external_id': t.emit('external_id', '/entityId', default='', convert=str),
         'title': title, 'sku': t.emit('sku', '/sku'),
         'description': t.emit('description', '/description', default='', convert=_strip_html,
-                              operation='Strip HTML and whitespace'),
+                              operation='Strip HTML, decode entities and whitespace'),
         'price': t.money('price', '/prices/price/value', stringify=True),
-        'currency': t.emit('currency', '/prices/price/currencyCode', default='USD'),
+        'currency': t.currency('currency', '/prices/price/currencyCode'),
         'image_url': t.emit('image_url', '/defaultImage/urlOriginal', default=''),
         'product_url': t.emit('product_url', '/path', default=shop_url,
                               convert=lambda v: urljoin(shop_url, v),
@@ -510,9 +595,9 @@ def _normalize_magento(raw: dict, shop_url: str) -> dict | None:
             paths.append(f'/media_gallery_entries/{i}/file')
     return t.result({
         'external_id':t.emit('external_id', '/sku', '/id', default='', convert=lambda v: v if 'sku' in raw else str(v)),
-        'title':title, 'currency':t.emit('currency','/currency',default='USD'),
+        'title':title, 'currency':t.currency('currency','/currency'),
         'price':t.money('price','/price',stringify=True),
-        'description':attr('description',default='',convert=_strip_html,operation='Strip HTML and whitespace'),
+        'description':attr('description',default='',convert=_strip_html,operation='Strip HTML, decode entities and whitespace'),
         'image_url':attr('image_url',default='',truthy=True,convert=lambda v:f"{shop_url.rstrip('/')}/media/catalog/product{v}",operation='Resolve Magento media path'),
         'product_url':attr('product_url',default=shop_url,truthy=True,convert=lambda v:f"{shop_url.rstrip('/')}/{v}.html",operation='Resolve Magento product URL key'),
         'sku':t.emit('sku','/sku'), 'gtin':attr('gtin',truthy=True),
@@ -534,9 +619,9 @@ def _normalize_shopware(raw: dict, shop_url: str) -> dict | None:
         compare = None
     return t.result({
         'external_id':t.emit('external_id','/id','/sku',default='',truthy=True,convert=str),
-        'title':title, 'description':t.emit('description','/description',default='',truthy=True,convert=_strip_html,operation='Strip HTML and whitespace'),
+        'title':title, 'description':t.emit('description','/description',default='',truthy=True,convert=_strip_html,operation='Strip HTML, decode entities and whitespace'),
         'price':price, 'compare_at_price':compare,
-        'currency':t.emit('currency','/currency',default='EUR',truthy=True),
+        'currency':t.currency('currency','/currency'),
         'image_url':t.emit('image_url','/image_url',default='',truthy=True),
         'product_url':t.emit('product_url','/product_url',default=shop_url,truthy=True),
         'sku':t.emit('sku','/sku'),
@@ -548,6 +633,81 @@ def _normalize_shopware(raw: dict, shop_url: str) -> dict | None:
         'tags':t.emit('tags','/tags',default=[],convert=lambda v:list(v or [])),
         'additional_images':t.emit('additional_images','/additional_images',default=[],convert=lambda v:list(v or [])),
         'category_path':t.emit('category_path','/categories',default=[],convert=lambda v:list(v or [])),
+    })
+
+
+def _positive_money(value) -> bool:
+    try:
+        return Decimal(str(value)) > 0
+    except (ArithmeticError, ValueError, TypeError):
+        return False
+
+
+def _blinkx_product_url(t, raw, shop_url):
+    origin = raw.get('_storefront_origin')
+    if not isinstance(origin, str) or not origin:
+        return t.emit('product_url', '/product_url', default=shop_url, truthy=True)
+    from .extractors.blinkx import product_url
+    return t.emit('product_url', '/id', default=shop_url, convert=lambda _: product_url(origin, raw),
+                  operation='Build storefront link /product/<slug>-<id> from the captured id and slug')
+
+
+def _normalize_blinkx(raw: dict, shop_url: str) -> dict | None:
+    """Mirror the BlinkX storefront: a positive discount_price is the selling price
+    and price is then struck through; stock is the branch's dish_branch_stock."""
+    t = Normalizer(raw)
+    title = t.emit('title', '/name', default='', truthy=True, convert=str.strip)
+    if not title:
+        return None
+    discounted = _positive_money(raw.get('discount_price'))
+    price = t.money('price', '/discount_price' if discounted else '/price', stringify=True)
+    compare = t.money('compare_at_price', '/price', default=None, stringify=True) if discounted else None
+    return t.result({
+        'external_id': t.emit('external_id', '/id', default='', convert=str),
+        'title': title,
+        'description': t.emit('description', '/desc', default='', truthy=True, convert=_strip_html,
+                              operation='Strip HTML, decode entities and whitespace'),
+        'price': price, 'compare_at_price': compare,
+        'currency': t.currency('currency', '/currency'),
+        'image_url': t.emit('image_url', '/img_url', default='', truthy=True),
+        'product_url': _blinkx_product_url(t, raw, shop_url),
+        'sku': t.emit('sku', '/tp_deal_code', truthy=True),
+        'gtin': t.emit('gtin', '/tp_product_code', truthy=True,
+                       convert=lambda v: _validate_gtin(str(v).split(',')[0].strip()),
+                       operation='Take the first listed barcode; validate GTIN'),
+        'vendor': t.emit('vendor', '/brand_name', truthy=True),
+        'in_stock': t.emit('in_stock', '/dish_branch_stock/stock', default=False,
+                           convert=lambda v: isinstance(v, int) and not isinstance(v, bool) and v > 0,
+                           operation='In stock when the branch holds more than zero units'),
+        'category_path': t.emit('category_path', '/category_path', default=[], convert=lambda v: list(v or [])),
+    })
+
+
+def _normalize_rendered_dom(raw: dict, shop_url: str) -> dict | None:
+    """Fields a rendered-storefront profile read from the product view."""
+    from .extractors.rendered_profiles import availability_in_stock
+    t = Normalizer(raw)
+    title = t.emit('title', '/title', default='', truthy=True, convert=str.strip)
+    if not title:
+        return None
+    currency = t.currency('currency', '/currency')
+    price = t.money('price', '/price', css=True, currency=currency)
+    compare = t.money('compare_at_price', '/compare_at_price', default=None, css=True, truthy=True,
+                      currency=currency)
+    if compare is not None and compare <= price:
+        compare = None
+    return t.result({
+        'external_id': t.emit('external_id', '/product_url', default='', truthy=True,
+                              operation='The rendered storefront exposes no product id; use its URL'),
+        'title': title, 'price': price, 'compare_at_price': compare, 'currency': currency,
+        'image_url': t.emit('image_url', '/image_url', default='', truthy=True),
+        'product_url': t.emit('product_url', '/product_url', default=shop_url, truthy=True),
+        'in_stock': t.emit('in_stock', '/availability', default=True, truthy=True,
+                           convert=availability_in_stock,
+                           operation='Read the rendered availability label'),
+        'additional_images': t.emit('additional_images', '/additional_images', default=[],
+                                    convert=lambda v: list(v or [])),
+        'category_path': t.emit('category_path', '/category_path', default=[], convert=lambda v: list(v or [])),
     })
 
 
@@ -571,9 +731,9 @@ def _normalize_google_feed(raw: dict, shop_url: str) -> dict | None:
     category = [c.strip() for c in re.split(r'\s*>\s*',product_type) if c.strip()] if product_type else []
     return t.result({
         'external_id':t.emit('external_id','/id',default=''), 'title':title,
-        'description':t.emit('description','/description',default='',convert=_strip_html,operation='Strip HTML and whitespace'),
+        'description':t.emit('description','/description',default='',convert=_strip_html,operation='Strip HTML, decode entities and whitespace'),
         'price':price,'compare_at_price':compare,
-        'currency':t.emit('currency','/currency',default='EUR',truthy=True),
+        'currency':t.currency('currency','/currency'),
         'image_url':t.emit('image_url','/image_link',default=''),
         'product_url':t.emit('product_url','/link',default=shop_url,truthy=True),
         'sku':t.emit('sku','/id',default=''),
@@ -617,6 +777,10 @@ def _extract_image_url(img: str | dict) -> str:
     if isinstance(img,dict):
         return img.get('url') or img.get('contentUrl') or ''
     return str(img) if img else ''
+
+
+# Schema.org availability values that mean the product can be bought.
+_SCHEMA_PURCHASABLE = ('InStock', 'LimitedAvailability', 'OnlineOnly')
 
 
 def _normalize_schema_org(raw: dict, shop_url: str) -> dict | None:
@@ -664,22 +828,35 @@ def _normalize_schema_org(raw: dict, shop_url: str) -> dict | None:
         cat_paths = [f'/category/{i}' for i in positions]
     else:
         categories, cat_paths = [], []
+    price = t.money('price',offer+'/price',stringify=True)
     return t.result({
         'external_id':external,'title':title,
-        'description':t.emit('description','/description',default='',convert=_strip_html,operation='Strip HTML and whitespace'),
-        'price':t.money('price',offer+'/price',stringify=True),
-        'currency':t.emit('currency',offer+'/priceCurrency',default='USD'),
+        'description':t.emit('description','/description',default='',convert=_strip_html,operation='Strip HTML, decode entities and whitespace'),
+        'price':price,'compare_at_price':_page_compare_at(t, price),
+        'currency':t.currency('currency',offer+'/priceCurrency'),
         'image_url':image_url, 'product_url':t.emit('product_url','/url',default=shop_url),
         'sku':sku,'gtin':gtin,'mpn':t.emit('mpn','/mpn',offer+'/mpn',truthy=True),
         'vendor':t.emit('vendor',*(['/brand/name'] if isinstance(raw.get('brand'),dict) else ['/brand'])),
-        'in_stock':t.emit('in_stock',offer+'/availability',default=True,truthy=True,convert=lambda v:'InStock' in str(v),operation='Map Schema.org availability'),
+        'in_stock':t.emit('in_stock',offer+'/availability',default=True,truthy=True,convert=lambda v:any(s in str(v) for s in _SCHEMA_PURCHASABLE),operation='Map Schema.org availability'),
         'condition':t.emit('condition',offer+'/itemCondition',convert=_parse_condition,operation='Map recognized Schema.org condition'),
         'additional_images':_record_items(t,'additional_images','/image',images,image_paths,'Project remaining image URLs'),
         'category_path':_record_items(t,'category_path','/category',categories,cat_paths,'Split/project category path'),
     })
 
 
+def _page_compare_at(t, price) -> Decimal | None:
+    """Regular price a product page renders beside its final price; only a higher one is a sale."""
+    compare = t.money('compare_at_price', '/compare_at_price', default=None, stringify=True, truthy=True)
+    if compare is not None and (price is None or compare <= price):
+        return t.record('compare_at_price', '/compare_at_price', None, accepted=False,
+                        reason='Regular price is not above the selling price',
+                        operation='Reject compare-at price that is not a sale')
+    return compare
+
+
 def _normalize_opengraph(raw: dict, shop_url: str) -> dict | None:
+    if not has_product_evidence(raw):
+        return None
     t = Normalizer(raw)
     title = t.emit('title','/og:title',default='',convert=str.strip)
     if not title:
@@ -688,12 +865,20 @@ def _normalize_opengraph(raw: dict, shop_url: str) -> dict | None:
     price_path = '/og:price:amount' if raw.get('og:price:amount') else '/product:price:amount'
     currency_path = '/og:price:currency' if raw.get('og:price:currency') else '/product:price:currency'
     category = [raw['product:category']] if raw.get('product:category') else []
+    gallery = raw.get('image')
+    gallery = gallery if isinstance(gallery, list) else []
+    image_paths = [f'/image/{i}' for i in range(1, len(gallery))]
+    additional = [_extract_image_url(item) for item in gallery[1:]]
+    price = t.money('price',price_path,stringify=True)
     return t.result({
         'external_id':t.emit('external_id','/og:product_id','/product:retailer_item_id',default=''),
-        'title':title,'description':t.emit('description','/og:description',default='',convert=_strip_html,operation='Strip HTML and whitespace'),
-        'price':t.money('price',price_path,stringify=True),
-        'currency':t.emit('currency',currency_path,default='USD'),
-        'image_url':t.emit('image_url','/og:image',default=''),
+        'title':title,'description':t.emit('description','/og:description',default='',convert=_strip_html,operation='Strip HTML, decode entities and whitespace'),
+        'price':price,'compare_at_price':_page_compare_at(t, price),
+        'currency':t.currency('currency',currency_path),
+        'image_url':t.emit('image_url','/image/0','/og:image',default='',truthy=True,convert=_extract_image_url),
+        'sku':t.emit('sku','/sku',truthy=True),
+        'vendor':t.emit('vendor','/brand/name' if isinstance(raw.get('brand'),dict) else '/brand',truthy=True),
+        'additional_images':_record_items(t,'additional_images','/image',additional,image_paths,'Project remaining DOM gallery images'),
         'product_url':t.emit('product_url','/og:url',default=shop_url),
         'condition':t.emit('condition','/product:condition',truthy=True),
         'category_path':_record_items(t,'category_path','/product:category',category,['/product:category']*len(category),'Project product category'),
@@ -705,7 +890,7 @@ def _normalize_css_generic(raw: dict, shop_url: str) -> dict | None:
     title = t.emit('title','/title','/name','/product_name','/heading',default='',truthy=True,convert=str.strip)
     if not title:
         return None
-    currency = t.emit('currency', '/currency', '/price_currency', default='USD', truthy=True)
+    currency = t.currency('currency', '/currency', '/price_currency')
     if not t.outcomes['/currency'].accepted:
         price_input = t.select('/price')
         symbols = [code for symbol, code in [('£', 'GBP'), ('€', 'EUR')]
@@ -715,8 +900,8 @@ def _normalize_css_generic(raw: dict, shop_url: str) -> dict | None:
                                 operation='Infer currency from unambiguous price symbol')
     return t.result({
         'external_id':t.emit('external_id','/sku','/id',default=''), 'title':title,
-        'description':t.emit('description','/description',default='',convert=_strip_html,operation='Strip HTML and whitespace'),
-        'price':t.money('price','/price',stringify=True,css=True),
+        'description':t.emit('description','/description',default='',convert=_strip_html,operation='Strip HTML, decode entities and whitespace'),
+        'price':t.money('price','/price',stringify=True,css=True,currency=currency,locale=raw.get('price_locale') or raw.get('locale')),
         'currency':currency,
         'image_url':t.emit('image_url','/image','/image_url','/src',default='',truthy=True,
                            convert=lambda v: urljoin(shop_url, v), operation='Resolve image reference against fetched page URL'),

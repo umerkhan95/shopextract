@@ -246,6 +246,17 @@ class TestNormalizeShopware:
 
 
 class TestNormalizeGeneric:
+    @pytest.mark.parametrize("value,expected", [
+        ("https://schema.org/LimitedAvailability", True),
+        ("https://schema.org/OnlineOnly", True),
+        ("https://schema.org/OutOfStock", False),
+    ])
+    def test_schema_org_purchasable_availability(self, value, expected):
+        raw = {"@type": "Product", "name": "P", "sku": "S",
+               "offers": {"price": "1.00", "priceCurrency": "EUR", "availability": value}}
+        item = normalize(raw, platform=Platform.GENERIC, shop_url="https://example.com/p")
+        assert item.in_stock is expected
+
     def test_schema_org(self):
         raw = {
             "@type": "Product",
@@ -324,7 +335,7 @@ class TestNormalizeGeneric:
         assert product.price == Decimal("1299.99")
 
     def test_css_comma_decimal(self):
-        raw = {"title": "DE Product", "price": "29,99", "sku": "DE-001"}
+        raw = {"title": "DE Product", "price": "29,99", "sku": "DE-001", "currency":"EUR", "price_locale":"de-DE"}
         product = normalize(raw, platform=Platform.GENERIC)
         assert product.price == Decimal("29.99")
 

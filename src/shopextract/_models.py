@@ -23,6 +23,8 @@ class Platform(str, Enum):
     MAGENTO = "magento"
     BIGCOMMERCE = "bigcommerce"
     SHOPWARE = "shopware"
+    DEMANDWARE = "demandware"
+    BLINKX = "blinkx"
     GENERIC = "generic"
 
 
@@ -44,7 +46,7 @@ class Variant:
     title: str = ""
     price: Decimal = Decimal("0")
     sku: str | None = None
-    in_stock: bool = True
+    in_stock: bool | None = True
     canonical_variant_id: str = ""
     attributes: dict[str, str] = field(default_factory=dict)
     gtin: str | None = None
@@ -59,7 +61,7 @@ class Product:
     """Unified product model across all platforms."""
 
     title: str = ""
-    price: Decimal = Decimal("0")
+    price: Decimal | None = Decimal("0")
     currency: str = "USD"
     description: str = ""
     image_url: str = ""
@@ -101,6 +103,20 @@ class PlatformResult:
 
 
 @dataclass
+class DetectionContext:
+    """Platform decision together with bounded source-probe diagnostics."""
+
+    result: PlatformResult
+    errors: list[str] = field(default_factory=list)
+    retry_after_seconds: float | None = None
+    shopify_response: object | None = None
+    rate_limited: bool = False
+    timed_out: bool = False
+    # Status of the requested page itself; None when it was never fetched.
+    page_status: int | None = None
+
+
+@dataclass
 class ExtractorResult:
     """Result from a single extractor call."""
 
@@ -135,6 +151,14 @@ class ExtractionResult:
     catalog_complete: bool | None = None
     observation_scope: str = ""
     incompleteness_reasons: list[str] = field(default_factory=list)
+    retry_after_seconds: float | None = None
+
+    @property
+    def outcome(self) -> str:
+        from ._outcomes import assess_extraction_outcome
+        return assess_extraction_outcome(product_count=self.product_count,
+            catalog_complete=self.catalog_complete, errors=self.errors,
+            incompleteness_reasons=self.incompleteness_reasons)
 
     @property
     def product_count(self) -> int:
@@ -149,7 +173,7 @@ class Match:
     """A product matched across stores."""
 
     title: str
-    price: Decimal
+    price: Decimal | None
     currency: str
     store: str
     product_url: str
@@ -180,6 +204,7 @@ class CatalogDiff:
     cheaper_in_a: list[tuple[Product, Product]] = field(default_factory=list)
     cheaper_in_b: list[tuple[Product, Product]] = field(default_factory=list)
     match_report: list[MatchDecision] = field(default_factory=list)
+    sources: list[SourceStatus] = field(default_factory=list)
 
 
 # --- Monitor models (#11, #12, #13) ---
@@ -255,6 +280,7 @@ class CatalogStats:
     has_gtin: int = 0
     has_images: int = 0
     completeness_score: float = 0.0
+    unknown_stock: int = 0
 
 
 @dataclass
@@ -282,6 +308,7 @@ class AssortmentGaps:
     competitor_brand_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     my_categories: list[str] = field(default_factory=list)
     my_brands: list[str] = field(default_factory=list)
+    sources: list[SourceStatus] = field(default_factory=list)
 
 
 # --- Validate models (#16) ---
@@ -296,6 +323,7 @@ class ValidationIssue:
     field: str
     error: str
     severity: str = "error"  # "error" or "warning"
+    rule_id: str = ""
 
 
 @dataclass
@@ -308,6 +336,9 @@ class ValidationReport:
     invalid: int = 0
     issues: list[ValidationIssue] = field(default_factory=list)
     warnings: int = 0
+    subset_status: str = "unassessed"
+    rules_version: str = ""
+    unassessed_checks: list[str] = field(default_factory=list)
 
     @property
     def pass_rate(self) -> float:
@@ -327,3 +358,27 @@ class ImageIssue:
     status_code: int | None = None
     content_type: str | None = None
     error: str = ""
+
+
+@dataclass
+class SourceStatus:
+    store: str
+    usable: bool
+    catalog_complete: bool | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SafeComparison:
+    query: str
+    currency_groups: dict[str, ComparisonResult] = field(default_factory=dict)
+    unranked: list[Match] = field(default_factory=list)
+    sources: list[SourceStatus] = field(default_factory=list)
+
+
+@dataclass
+class SafePosition:
+    position: PricePosition
+    currency: str
+    excluded: list[dict] = field(default_factory=list)
+    sources: list[SourceStatus] = field(default_factory=list)
