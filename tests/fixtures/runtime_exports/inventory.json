@@ -172,7 +172,7 @@
       "watch",
       "write_evidence_bundle"
     ],
-    "version": "0.1.2"
+    "version": "0.2.0"
   },
   "extractors": {
     "source": "src/shopextract/extractors/__init__.py",

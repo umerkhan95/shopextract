@@ -85,7 +85,7 @@ from .export._bundle import (create_evidence_bundle, create_evidence_sidecar,
                              read_evidence_bundle, write_evidence_bundle)
 from .validate import check_images, find_duplicates, validate
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 __all__ = [
     "ResolutionPolicy", "resolve_fields", "resolution_references",
