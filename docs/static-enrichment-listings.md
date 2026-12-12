@@ -1,6 +1,7 @@
 # Static HTML product enrichment and listing categories
 
-Unified extraction reads product JSON-LD/OpenGraph and enriches a single product
+Unified extraction reads product JSON-LD, microdata or OpenGraph
+([structured HTML](structured-html.md)) and enriches a single product
 from MagicZoom gallery links, a `.brand-name` link and `span.sku` in the same
 HTML. Known placeholder paths are discarded before the no-browser fast path.
 Genuine structured fields take precedence. HTML field captures remain separate
