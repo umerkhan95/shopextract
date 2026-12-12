@@ -34,7 +34,7 @@ class GuardedSources:
         try:
             # Guarded: GuardedTransport authorizes and pins every request (tests/test_httpx_client_guard_audit.py).
             async with httpx.AsyncClient(transport=transport, trust_env=False,
-                    follow_redirects=False, timeout=10, headers={'User-Agent': 'ShopExtract/0.1.2'}) as client:
+                    follow_redirects=False, timeout=10, headers={'User-Agent': 'ShopExtract/0.2.0'}) as client:
                 norm, _ = await self.guard.authorize(url, context)
                 if name == 'discover':
                     return await self.discover(client, norm, maximum, context)
@@ -185,7 +185,7 @@ class GuardedSources:
                     # Guarded: the lease borrows the same GuardedTransport.
                     async with httpx.AsyncClient(transport=_TransportLease(transport),trust_env=False,
                             follow_redirects=False,timeout=10,cookies=stateless_cookies(),
-                            headers={'User-Agent':'ShopExtract/0.1.2'}) as category_client:
+                            headers={'User-Agent':'ShopExtract/0.2.0'}) as category_client:
                         await supplement_categories(result.products,self.shopify_storefront,client=category_client)
                 if transport.last_error:
                     raise transport.last_error
