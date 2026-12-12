@@ -57,7 +57,7 @@ class DiscoveryClient:
             raise httpx.RequestError('Discovery request budget exhausted')
         self.request_count += 1
         async with self.client.stream('GET', url, follow_redirects=False,
-                headers={**(headers or {}), 'User-Agent':'ShopExtract/0.1.2'}) as response:
+                headers={**(headers or {}), 'User-Agent':'ShopExtract/0.2.0'}) as response:
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 if len(body)+len(chunk)>limit:

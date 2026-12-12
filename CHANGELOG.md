@@ -1,92 +1,69 @@
 # Changelog
 
-Notable changes to shopextract. Versions follow [semantic versioning](https://semver.org/);
-PR numbers link to the change on GitHub.
+All notable changes to shopextract are recorded here.
+Versions follow [Semantic Versioning](https://semver.org/). While the version is 0.x, a minor bump can contain breaking changes.
 
-## Unreleased (planned 0.1.3)
+## 0.2.0 (unreleased)
 
-Changes on `main` since 0.1.2. Install from the repository to use them before release.
+The first release since 0.1.2 (15 Mar 2026). It adds evidence for every extracted field, stable product identity, taxonomy and category support, an MCP server, and more accurate extraction from real storefronts.
 
-### Added
+### Breaking changes
 
-- Stable product identity and evidence-backed matching ([#33]). See [product identity](docs/product-identity.md).
-- Field evidence contracts ([#41]), field provenance and storefront API authentication ([#42]). See [storefront APIs](docs/storefront-apis.md).
-- Field source authority with preserved conflicts ([#43]). See [field resolution](docs/field-resolution.md).
-- SQLite evidence persistence and portable trust exports ([#44]). See [evidence and portability](docs/evidence-trust.md).
-- Evidence-backed reliable change detection ([#48]). See [reliable changes](docs/reliable-changes.md).
-- Read-only tool API and MCP server, with the optional `mcp` extra ([#54]). See [agent tools](docs/agent-tools.md).
-- Catalog maintenance jobs and category mapping ([#59]). See [maintenance](docs/catalog-maintenance.md) and [category mapping](docs/category-mapping.md).
-- The full Shopify taxonomy, packaged for offline lookup ([#60]). See [Shopify taxonomy](docs/shopify-taxonomy.md).
-- Bounded WooCommerce category tree acquisition ([#61]). See [WooCommerce category tree](docs/woocommerce-category-tree.md).
-- Bounded CLI workflows with versioned JSON output ([#97]). See [CLI](docs/cli.md).
-- Google product taxonomy lookup, normalization and a Shopify crosswalk ([#105]). See [Google taxonomy](docs/google-taxonomy.md).
-- Products are read from schema.org microdata when a page has no JSON-LD product ([#121]). See [structured HTML](docs/structured-html.md).
+- `fuzzy_match()` returns `list[MatchDecision]` instead of `list[tuple[dict, dict, float]]`. Code that unpacks `a, b, score` must read `decision.index_a`, `decision.index_b` and `decision.confidence`. (#103)
+- `compare_catalogs()` puts a pair in `in_both` only when it is an accepted exact match. Title-only catalogs give fewer price comparisons, and `only_in_a` / `only_in_b` now include records waiting for review. (#33)
+- Requires `crawl4ai>=0.8.7` (was `>=0.6`). (#102)
 
-### Changed
+### Features
 
-- `LimitedAvailability` and `OnlineOnly` offers now count as in stock, for JSON-LD and microdata alike ([#136]).
-- `extract()` reuses one guarded HTTP client for the probe page and the whole crawl batch ([#153]).
-- That shared client keeps cookies per domain, so a cookie set during a redirect chain reaches the next hop; hosts still never share cookies ([#160]).
+- Stable product identity and evidence-backed matching: `match_products`, `classify_match`, `assign_identity`. (#33)
+- Field evidence contracts. (#41)
+- Field provenance, and authentication for documented storefront APIs. (#42)
+- Field source authority: `resolve_fields`, with conflicting observations kept, not dropped. (#43)
+- Persisted field evidence and portable trust exports. (#44)
+- Change detection that reports only changes backed by evidence. (#48)
+- Read-only tool API and MCP server. Install with `pip install "shopextract[mcp]"`. (#54)
+- Catalog maintenance jobs and category mapping. (#59)
+- Full Shopify product taxonomy, shipped inside the package and usable offline. (#60)
+- Bounded WooCommerce category tree acquisition. (#61)
+- New CLI commands: `extract-one`, `feed`, `normalize`, `quality`. (#97)
+- Google product taxonomy lookup, normalization and a Shopify crosswalk. (#105)
+- Products from schema.org microdata, read when a page has no JSON-LD product. See [structured HTML](docs/structured-html.md). (#121)
 
-### Fixed
+### Fixes
 
-- Product discovery through sitemap indexes ([#100]).
-- Static product enrichment and listing category evidence ([#101]).
-- Catalog extraction reporting, normalization and readiness ([#102]).
-- Live extraction on Pakistani storefronts: scoped discovery, BlinkX and rendered stores ([#103]).
-- Product-page, old-price, Sapphire, evidence and compare defects found in the benchmark ([#104]).
-- Taxonomy build requirements install with `uv` when the interpreter has no `pip` ([#106]).
-- Microdata page-product identity: a declared URL must carry its query keys on the page URL ([#132]); a fragment-only or query-only `url` names no product ([#134], [#150]).
-- A microdata offer without a currency takes it from Open Graph only when the amounts agree ([#135], [#150]).
-- An empty result caused by unidentifiable microdata now says `ambiguous_microdata` instead of returning silently; `extract_one()` logs the cause ([#137], [#150]).
-- Microdata follow-ups: nested review text stays out of name and description, `lowPrice`/`highPrice` are no longer read as a price, images nested in a wrapper are found, and oversized items report `microdata_truncated` ([#150]).
+- Python 3.10: no `datetime.UTC`, `StrEnum` or `asyncio.timeout`. (commits after 0.1.2, 15 Mar)
+- Product discovery through sitemap indexes stays within its bounds. (#100)
+- Static product enrichment and listing category evidence. (#101)
+- Catalog extraction reporting, normalization and readiness. (#102)
+- Live extraction on Pakistani storefronts: scoped discovery, BlinkX, rendered stores. (#103)
+- Product page, old price, Sapphire, evidence and compare defects found by the benchmark. (#104)
+- Taxonomy build requirements install with uv when the interpreter has no pip. (#106)
+- Microdata URL matching requires the page URL's declared query keys (#132) and ignores fragment-only URLs (#134).
+- A missing microdata currency is filled from an Open Graph price that agrees. (#135)
+- `LimitedAvailability` and `OnlineOnly` count as in stock. (#136)
+- An empty `extract()` names `ambiguous_microdata` as the cause. (#137)
+- Microdata: nested review text stays out of name and description, `lowPrice`/`highPrice` are not read as a price, wrapped images are found, and oversized items report `microdata_truncated`. (#150)
+- One guarded HTTP client serves a whole crawl batch. (#153)
+- Redirect chains keep their cookies on the shared HTTP client. (#160)
 
 ### Internal
 
-- Tests prove every raw `httpx` client in tool sources and WooCommerce trees uses the guarded transport ([#156]).
+- Tests prove the raw httpx clients in `tools` and `woo_tree` are guarded. (#156)
+- A written development workflow: tests before implementation. (2f0fb5e)
 
-### Packaging note
+### Docs
 
-A clean checkout must prepare the pinned Shopify taxonomy before building or
-installing, or the build hook stops with "Pinned taxonomy missing or invalid":
+- README: legal and responsible use, test stores, and a testing section.
+- New guides in `docs/`: structured HTML (JSON-LD, microdata, Open Graph and the shared HTTP client), product identity, evidence and trust, field resolution, reliable changes, agent tools, catalog maintenance, category mapping, Shopify and Google taxonomy, WooCommerce category tree, storefront APIs, CLI.
 
-```sh
-pip install hatchling
-python scripts/bootstrap_taxonomy.py --allow-download
-python -m build
-```
+## 0.1.2 (15 Mar 2026)
 
-CI and the PyPI publish workflow already do this.
+- PyPI documentation update.
 
-## 0.1.2 (2026-03-15)
+## 0.1.1 (15 Mar 2026)
 
-Last release on PyPI.
+- Single `pip install` setup.
 
-[#33]: https://github.com/umerkhan95/shopextract/pull/33
-[#41]: https://github.com/umerkhan95/shopextract/pull/41
-[#42]: https://github.com/umerkhan95/shopextract/pull/42
-[#43]: https://github.com/umerkhan95/shopextract/pull/43
-[#44]: https://github.com/umerkhan95/shopextract/pull/44
-[#48]: https://github.com/umerkhan95/shopextract/pull/48
-[#54]: https://github.com/umerkhan95/shopextract/pull/54
-[#59]: https://github.com/umerkhan95/shopextract/pull/59
-[#60]: https://github.com/umerkhan95/shopextract/pull/60
-[#61]: https://github.com/umerkhan95/shopextract/pull/61
-[#97]: https://github.com/umerkhan95/shopextract/pull/97
-[#100]: https://github.com/umerkhan95/shopextract/pull/100
-[#101]: https://github.com/umerkhan95/shopextract/pull/101
-[#102]: https://github.com/umerkhan95/shopextract/pull/102
-[#103]: https://github.com/umerkhan95/shopextract/pull/103
-[#104]: https://github.com/umerkhan95/shopextract/pull/104
-[#105]: https://github.com/umerkhan95/shopextract/pull/105
-[#106]: https://github.com/umerkhan95/shopextract/pull/106
-[#121]: https://github.com/umerkhan95/shopextract/pull/121
-[#132]: https://github.com/umerkhan95/shopextract/pull/132
-[#134]: https://github.com/umerkhan95/shopextract/pull/134
-[#135]: https://github.com/umerkhan95/shopextract/pull/135
-[#136]: https://github.com/umerkhan95/shopextract/pull/136
-[#137]: https://github.com/umerkhan95/shopextract/pull/137
-[#150]: https://github.com/umerkhan95/shopextract/pull/150
-[#153]: https://github.com/umerkhan95/shopextract/pull/153
-[#156]: https://github.com/umerkhan95/shopextract/pull/156
-[#160]: https://github.com/umerkhan95/shopextract/pull/160
+## 0.1.0 (15 Mar 2026)
+
+- First release.

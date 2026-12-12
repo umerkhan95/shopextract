@@ -204,7 +204,7 @@ __all__ = ['ResolutionPolicy',
  'ValidationReport',
  'Variant',
  'QualityScorer']
-__version__ = '0.1.2'
+__version__ = '0.2.0'
 
 
 def __getattr__(name):
