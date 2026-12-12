@@ -68,13 +68,22 @@ async def test_hosts_do_not_share_cookies(wire):
     assert wire["cookies"]
     for host, cookie in wire["cookies"]:
         assert not cookie or all("sid=" + other not in cookie for other in HOSTS if other != host)
-    # #155: a host gets back its own cookie, and only its own.
-    assert any(cookie == "sid=" + host for host, cookie in wire["cookies"])
+
+
+async def test_cookie_set_by_one_url_is_not_sent_for_another(wire):
+    """#161: every page sets a cookie, so any fetch order would show a leak."""
+    result = await run(urls(20))
+    assert len(result.products) == 20
+    assert [cookie for _, cookie in wire["cookies"] if cookie] == []
 
 
 async def test_cookie_set_during_redirect_chain_reaches_next_hop(monkeypatch):
+    first_hops = []
+
     def handler(request):
         n = request.url.path.rsplit("/", 1)[-1]
+        if request.url.path.startswith("/p/"):
+            first_hops.append(request.headers.get("cookie"))
         if request.url.path.startswith("/p/") or "consent=1" not in (request.headers.get("cookie") or ""):
             if request.url.path.startswith("/p/"):
                 return httpx.Response(302, headers={"location": "/ok/" + n,
@@ -87,6 +96,8 @@ async def test_cookie_set_during_redirect_chain_reaches_next_hop(monkeypatch):
     monkeypatch.setattr("shopextract._extract.browser_allowed", lambda: False)
     result = await run(urls(3))
     assert len(result.products) == 3
+    # The hop to /ok/N carries the cookie; no URL starts with one (#161).
+    assert first_hops.count(None) == 3
 
 
 async def test_one_url_failing_keeps_the_rest_and_closes_client_after_batch(wire, monkeypatch):

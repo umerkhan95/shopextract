@@ -286,11 +286,11 @@ async def extract(
     from .extractors.unified import DEFAULT_HEADERS, get_default_user_agent
     scorer = QualityScorer()
     # One guarded client (and its connection pool) serves the probe and the batch.
-    # The default domain-scoped jar lets a redirect chain keep its consent cookie
-    # while a host never receives another host's cookies. Fetches run concurrently,
-    # so the jar is not cleared per fetch.
+    # Its jar stores nothing, so one URL's cookies cannot change another's page;
+    # each fetch keeps its own redirect chain's cookies.
+    from .extractors._storefront import stateless_cookies
     async with async_client(
-        follow_redirects=True, timeout=30.0,
+        follow_redirects=True, timeout=30.0, cookies=stateless_cookies(),
         headers={**DEFAULT_HEADERS, "User-Agent": get_default_user_agent()},
     ) as fetch_client:
         unified = UnifiedCrawlExtractor(http_client=fetch_client)

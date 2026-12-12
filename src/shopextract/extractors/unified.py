@@ -183,7 +183,7 @@ class UnifiedCrawlExtractor:
             try:
                 await validate_client_url(url, client)
                 try:
-                    response = await client.get(url)
+                    response = await self._get_with_own_cookies(client, url)
                 except UnsafeURLTarget as exc:
                     # The guarded transport rejected a redirect hop.
                     logger.debug("httpx redirect rejected for %s: %s", url, exc)
@@ -210,6 +210,23 @@ class UnifiedCrawlExtractor:
         except httpx.RequestError as e:
             logger.debug("httpx request error for %s: %s", url, e)
             return None
+
+    @staticmethod
+    async def _get_with_own_cookies(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        """GET whose redirect cookies live for this fetch only (#155, #161)."""
+        jar = httpx.Cookies()
+        response = await client.get(url, follow_redirects=False)
+        hops = 0
+        while client.follow_redirects and response.next_request is not None:
+            hops += 1
+            if hops > client.max_redirects:
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.",
+                                             request=response.next_request)
+            jar.extract_cookies(response)
+            request = response.next_request
+            jar.set_cookie_header(request)
+            response = await client.send(request, follow_redirects=False)
+        return response
 
     @staticmethod
     def _extract_structured_from_html(html: str, url: str, *, include_categories=False) -> list[dict]:
