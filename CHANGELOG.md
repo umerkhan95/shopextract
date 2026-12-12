@@ -27,7 +27,7 @@ The first release since 0.1.2 (15 Mar 2026). It adds evidence for every extracte
 - Bounded WooCommerce category tree acquisition. (#61)
 - New CLI commands: `extract-one`, `feed`, `normalize`, `quality`. (#97)
 - Google product taxonomy lookup, normalization and a Shopify crosswalk. (#105)
-- Products from schema.org microdata. (#121)
+- Products from schema.org microdata, read when a page has no JSON-LD product. See [structured HTML](docs/structured-html.md). (#121)
 
 ### Fixes
 
@@ -42,7 +42,7 @@ The first release since 0.1.2 (15 Mar 2026). It adds evidence for every extracte
 - A missing microdata currency is filled from an Open Graph price that agrees. (#135)
 - `LimitedAvailability` and `OnlineOnly` count as in stock. (#136)
 - An empty `extract()` names `ambiguous_microdata` as the cause. (#137)
-- The recorded microdata follow-ups. (#150)
+- Microdata: nested review text stays out of name and description, `lowPrice`/`highPrice` are not read as a price, wrapped images are found, and oversized items report `microdata_truncated`. (#150)
 - One guarded HTTP client serves a whole crawl batch. (#153)
 - Redirect chains keep their cookies on the shared HTTP client. (#160)
 
@@ -54,7 +54,7 @@ The first release since 0.1.2 (15 Mar 2026). It adds evidence for every extracte
 ### Docs
 
 - README: legal and responsible use, test stores, and a testing section.
-- New guides in `docs/`: product identity, evidence and trust, field resolution, reliable changes, agent tools, catalog maintenance, category mapping, Shopify and Google taxonomy, WooCommerce category tree, storefront APIs, CLI.
+- New guides in `docs/`: structured HTML (JSON-LD, microdata, Open Graph and the shared HTTP client), product identity, evidence and trust, field resolution, reliable changes, agent tools, catalog maintenance, category mapping, Shopify and Google taxonomy, WooCommerce category tree, storefront APIs, CLI.
 
 ## 0.1.2 (15 Mar 2026)
 

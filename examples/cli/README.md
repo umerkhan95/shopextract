@@ -13,7 +13,7 @@ shopextract maintenance --db ./example-jobs.db list --limit 10
 ```
 
 Use the returned job_id with `shopextract maintenance --db ./example-jobs.db run JOB_ID --timeout 10`.
-This synthetic goal has a zero-product budget, so run intentionally exits3 with
+This synthetic goal has a zero-product budget, so run intentionally exits 3 with
 partial/product_budget and performs no HTTP. IDs persist in the selected database;
 bootstrap handles belong only to one tools call. A new positive-budget goal needs
 a current future deadline and authorized public supplier origin. These files are

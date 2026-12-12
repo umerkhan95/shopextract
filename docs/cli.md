@@ -60,20 +60,20 @@ cat raw-products.json | shopextract normalize -
 ```
 
 Machine extraction retains every product within its explicit limit; it has no
-hidden ten-product preview. `--max/-n` is1–1000 (extract default20, discover100);
-feed retains at most `--max` products (default1000). Feed transfer/parser limits
+hidden ten-product preview. `--max/-n` is 1–1000 (extract default 20, discover 100);
+feed retains at most `--max` products (default 1000). Feed transfer/parser limits
 remain native, so the retention cap does not limit the downloaded feed size.
-`--timeout` bounds the operation to a finite value greater than0 and at most300
-seconds, default30 on bounded commands. Cancellation awaits async cleanup. Extract-store cancels source work at the
-deadline; an accepted bounded checkpoint returns E_PARTIAL/exit3, while no usable
-checkpoint returns E_TIMEOUT/exit1. Recovery normalization and output add time
+`--timeout` bounds the operation to a finite value greater than 0 and at most 300
+seconds, default 30 on bounded commands. Cancellation awaits async cleanup. Extract-store cancels source work at the
+deadline; an accepted bounded checkpoint returns E_PARTIAL/exit 3, while no usable
+checkpoint returns E_TIMEOUT/exit 1. Recovery normalization and output add time
 after cancellation; this is not a strict whole-command wallclock guarantee.
-Direct discovery owns one worker, a maximum30s source deadline plus up to2s
+Direct discovery owns one worker, a maximum 30s source deadline plus up to 2s
 termination/reaping reserve; explicitly borrowed HTTP transports use cooperative
 cancellation.
 
-Discovery uses at most16 HTTP requests including robots/detection/redirects,
-10MiB decoded response bodies,256KiB decoded robots and1000 returned URLs. It reads robots once for
+Discovery uses at most 16 HTTP requests including robots/detection/redirects,
+10MiB decoded response bodies, 256KiB decoded robots and 1000 returned URLs. It reads robots once for
 ShopExtract, checks policy before requests/emission, rejects cross-origin
 redirects and fails closed on unavailable policy (404 means absent). Bounded
 sitemap discovery replaces the private SDK/browser network walk; unassessed
@@ -110,8 +110,8 @@ Explicit inference uses `--allow-llm`, `--llm-model provider/model`, and
 `SHOPEXTRACT_LLM_MODEL` does not override explicit bounded model selection. An
 already running `ollama/` or `ollama_chat/` endpoint needs no key; this command
 never starts a server or downloads a model. Supported bounds are
-`--llm-max-calls`1–10 (default1), `--llm-max-output-tokens`1–4096 (default512),
-`--llm-max-input-bytes`1–32768 (default8192), `--llm-temperature`0–2 (default0.2).
+`--llm-max-calls` 1–10 (default 1), `--llm-max-output-tokens` 1–4096 (default 512),
+`--llm-max-input-bytes` 1–32768 (default 8192), `--llm-temperature` 0–2 (default 0.2).
 The input-byte cap applies to fetched source content; each provider request also
 includes one fixed extraction instruction.
 Each operation shares its call allowance/deadline across nested native fallbacks,
@@ -129,7 +129,7 @@ JSON-LD, `ok: false`, and malformed or unrelated envelopes fail with `E_VALIDATI
 Invalid records in a
 valid envelope are reported by index and drop reason. Quality also accepts native
 portable record arrays or extraction/normalization result envelopes. Inputs are
-limited to32MiB,1000 records,64 nested levels and1000000 nodes, with duplicate keys,
+limited to 32MiB, 1000 records, 64 nested levels and 1000000 nodes, with duplicate keys,
 nonfinite values, BOM and malformed typed values rejected. Quality returns native
 per-product and batch scores, including an empty batch score0. No CSV sniffing or
 arbitrary Python code is supported.
@@ -144,7 +144,7 @@ one full JSON response envelope file after encoding; old output survives replace
 Bounded extraction rejects `--format csv`; the legacy CSV path stays available.
 
 A known incomplete source or retained product cap produces usable data with
-`E_PARTIAL`, exit3, `retryable:false`, and explicit completeness metadata. Unknown
+`E_PARTIAL`, exit 3, `retryable:false`, and explicit completeness metadata. Unknown
 catalog coverage remains explicit metadata and does not alone fail the operation.
 An empty `extract-one` has no usable partial data and fails with `E_OPERATION`.
 Extraction payloads include products, platform/tier, quality, attempted/succeeded
@@ -202,12 +202,12 @@ determine identity. Catalog URL commands validate actual dimensions after fetch.
 Evaluation rows contain exactly `id`, `a`, `b`, `label`; labels are native
 `exact`, `variant`, `bundle`, `substitute`, `unmatched`, or `uncertain` relations.
 
-Competitive brands takes a mapping of store names to catalog inputs (at most10
-stores and1000 total records). Position takes one product with explicit currency
+Competitive brands takes a mapping of store names to catalog inputs (at most 10
+stores and 1000 total records). Position takes one product with explicit currency
 and competitor URLs; gaps and compare-catalogs take store URLs. URL operations
-use bounded P1 execution with browser/LLM off, at most10 stores and1000 products
-per store, default30s shared cooperative deadline. Unknown completeness is explicit;
-known incomplete/failed sources return usable partial data with exit3, all unusable
+use bounded P1 execution with browser/LLM off, at most 10 stores and 1000 products
+per store, default 30s shared cooperative deadline. Unknown completeness is explicit;
+known incomplete/failed sources return usable partial data with exit 3, all unusable
 sources fail. These controls do not bound native downloaded response bytes.
 
 Machine compare groups matches by observed currency before calculating cheapest
@@ -264,14 +264,14 @@ That migration has no preview. Snapshot save and reliable comparison persist loc
 state; reliable reports use native replay/recheck semantics and reject foreign,
 misordered or known mismatched-scope IDs before any ledger writes.
 
-Watch requires all three finite bounds: interval (0,3600], max-events 1–1000 and
+Watch requires all three finite bounds: interval (0, 3600], max-events 1–1000 and
 timeout (0,300]. It emits JSONL envelopes. Each native scalar-change diagnostic has
 `verification="unverified_scalar_comparison"`; these are candidates, not confirmed
 captured facts. Use reliable changes for confirmed events. Its terminal envelope
 contains `events`, `reason` (`max_events` or `timeout`) and `initialized` (whether
 the initial snapshot persisted, not whether its catalog is complete). An unchanged
-store still stops at the deadline with exit3; initial capture timeout has
-initialized=false. Source failure is an operation error. Cancellation exits130
+store still stops at the deadline with exit 3; initial capture timeout has
+initialized=false. Source failure is an operation error. Cancellation exits 130
 and closes the generator/transport.
 
 Metadata files are closed JSON objects:
@@ -279,7 +279,7 @@ Metadata files are closed JSON objects:
 All metadata fields are optional; scope/completeness/max may be null, meaning
 unknown. Coverage is an operator assertion when importing files. Resolution policy
 is `{"schema_version":1,"offer_max_age_seconds":86400,"specification_max_age_seconds":2592000}`;
-optional ages default to native policy, integer1–31536000 only. Evaluation time must
+optional ages default to native policy, integer 1–31536000 only. Evaluation time must
 include a timezone. Resolution preserves scalars and all competing observations,
 returns portable products plus product/variant references, and never infers source
 roles. Inspection preserves native unsupported/default distinctions.
@@ -287,15 +287,15 @@ roles. Inspection preserves native unsupported/default distinctions.
 Evidence lookup is scoped by snapshot and record key, never refetches, and returns
 available/expired/missing/unsupported explicitly. Prune defaults to reference
 protection and a read-only preview on an in-memory SQLite copy: original file and
-schema remain unchanged. Read-only preview permits at most64MiB of logical
-database pages and5seconds copying; oversize/contention fails actionably before
+schema remain unchanged. Read-only preview permits at most 64MiB of logical
+database pages and 5 seconds copying; oversize/contention fails actionably before
 retention, with both connections closed. `--apply` expires selected evidence; add
 `--unprotect-references` only when intentional. `--batch-size` limits one prefix
-(1–1000, default100); protected prefixes can remain on later calls. Retention removes
+(1–1000, default 100); protected prefixes can remain on later calls. Retention removes
 supported access, not every residual raw/compatibility copy. Native tombstones
 survive load and bundle roundtrips.
 
-Native bundle and sidecar codecs bound artifacts to64MiB and1000products; common
+Native bundle and sidecar codecs bound artifacts to 64MiB and 1000 products; common
 CLI catalog JSON readers accept32MiB. Export companions also observe the CLI
 32MiB publication cap. An artifact from a larger native-codec allowance can exceed
 a later CLI reader allowance; use smaller catalogs in that case. `-o` writes
@@ -345,7 +345,7 @@ explicit allow_unknown_version. Native exact matching is case sensitive. Conflic
 rules retain ambiguous target candidates. Limits may be lowered to zero where the
 native contract permits it; zero category terms preserves partial source state.
 Config and each companion are capped256KiB by native codecs. Common CLI catalog JSON inputs
-are read once, at most32MiB/1000records/depth64/1000000nodes. Category artifacts and
+are read once, at most 32MiB/1000 records/depth 64/1000000 nodes. Category artifacts and
 entire response bytes are capped1MiB; a dual projection can exceed this limit even
 when its input fits. Reduce input/limits when rejected. Only one input can use `-`.
 
@@ -364,8 +364,8 @@ shopextract snapshot-save checked.json --domain your-store.example --db snapshot
 
 Extract requires the URL to remain within the configured store origin/base path;
 dot segments and ambiguous traversal encodings reject before HTTP. `--max-products`
-is1–1000 (default20), `--timeout` is(0,300] seconds (default30). Static generic
-extraction does not prove catalog coverage; partial results exit3. No usable
+is 1–1000 (default 20), `--timeout` is (0, 300] seconds (default 30). Static generic
+extraction does not prove catalog coverage; partial results exit 3. No usable
 products is an operation failure. Native source errors never become empty success.
 `--storefront-config FILE` reuses the closed native string options described for
 `--storefront` above, including explicit endpoint/access credentials and native
@@ -417,10 +417,10 @@ Optional `tree-limits.json` is the exact native shape with reduced ceilings:
 {"requests":5,"per_page":2,"categories":2,"response_bytes":1048576,"retained_bytes":1048576,"depth":8,"seconds":20}
 ```
 
-Omit --limits for native defaults narrowed to1MiB response/retention in the CLI.
+Omit --limits for native defaults narrowed to 1MiB response/retention in the CLI.
 Only WooCommerce scope is accepted. Native seconds accepts integer/float0–30;
 booleans/nonfinite values reject. Zero work produces unavailable with reasons and
-no HTTP. Complete traversal returns0, partial3, unavailable/malformed1 with explicit
+no HTTP. Complete traversal returns 0, partial 3, unavailable/malformed 1 with explicit
 outcome and data. Load/export preserve outcome. Complete traversal is independent
 of graph integrity: cycles, missing parents and conflicts stay inspectable issues.
 Tree lookup links only already supported same-scope memberships. Missing lookup
@@ -439,7 +439,7 @@ shopextract export review.json --format json --output products.json --categories
 shopextract categories policy review reviewed.categories.json --config category-policy.json --profile footwear
 ```
 
-Review reports native sorted reasons per product and exits4 when review is needed.
+Review reports native sorted reasons per product and exits 4 when review is needed.
 No profile is selected automatically. Runtime policy_digest covers options plus
 profile bindings; each companion's config_digest covers options alone. Both are
 validated separately with actual source scope. Export preserves runtime config and
@@ -479,7 +479,7 @@ invariants described here; a JSON Schema check alone cannot establish those fact
 
 Read `ok`, `completeness`, `error.code` and `error.retryable` before consuming data.
 Only E_TIMEOUT is retryable at the outer CLI level. Explicit pagination and partial
-exit3 are part of the contract; never infer completion from a nonempty page.
+exit 3 are part of the contract; never infer completion from a nonempty page.
 Watch emits JSONL; explicit export artifact stdout emits payload bytes; MCP serve
 uses protocol-only stdio. These are declared exceptions to single-envelope output.
 
@@ -508,10 +508,10 @@ shopextract maintenance --db ./jobs.db --allow-origin https://store.example retr
 The durable ID remains valid across processes within this database. Missing DB
 reads do not create a database. Status/show include native state, stop reason,
 cancel intent, goal fingerprint and profile definitions. List returns jobs in
-creation order; list/report limit1..1000, default100, offset>=0. Reports retain
-native findings/usage/coverage/pending steps. Run/resume/retry default total30s,
-range1..120s, one worker, native at most two source attempts and goal deadline/
-budgets. Timeout always reports E_TIMEOUT/exit1 after cleanup even when native
+creation order; list/report limit 1..1000, default 100, offset>=0. Reports retain
+native findings/usage/coverage/pending steps. Run/resume/retry default total 30s,
+range 1..120s, one worker, native at most two source attempts and goal deadline/
+budgets. Timeout always reports E_TIMEOUT/exit 1 after cleanup even when native
 cancellation returns a report; running state persists cancelled. SIGINT reports
 E_CANCELLED/130 after cleanup. Cancelled jobs cannot be resumed (native invalid_state,
 E_OPERATION); create a new goal. Partial/outcome-unknown jobs follow native recovery,
@@ -573,16 +573,16 @@ request arguments or referenced content. Captures are trusted declarations
 the database must be a real supported snapshot database. Origins/tools are string
 arrays, captures have positive integer snapshot IDs, limits are positive finite
 native types no larger than defaults. One active worker is mandatory. Config,
-request and goal JSON are each<=1MiB/depth64/100000nodes; root settings remain64KiB.
+request and goal JSON are each<=1MiB/depth 64/100000 nodes; root settings remain 64KiB.
 See [native tool limits and trust](agent-tools.md) for per-operation byte/time/graph,
-retention, cancellation and cleanup limits. CLI responses are capped at1MiB;
+retention, cancellation and cleanup limits. CLI responses are capped at 1MiB;
 oversize responses fail explicitly and never silently truncate.
 
-A `tools call` request has string schema_version1.0 and1..32 ordered closed steps,
+A `tools call` request has string schema_version 1.0 and 1..32 ordered closed steps,
 each `{id,tool,arguments}` with a unique identifier. It creates one real runtime,
 executes those steps and always closes/reaps it. Tool names are the native eight
 plus CLI composition helpers bootstrap, poll and pages. Native arguments still
-require their own schema_version1.0. Exact empty-bootstrap smoke:
+require their own schema_version 1.0. Exact empty-bootstrap smoke:
 
 ```json
 {"schema_version":"1.0","steps":[{"id":"boot","tool":"bootstrap","arguments":{}}]}
@@ -602,16 +602,16 @@ resolved. Bootstrap result is raw `{schema_version,captures,limits}`; native too
 results retain native envelopes. Poll takes `{job_id,interval_seconds?}` with .01..1s,
 default.05, returns the last native status envelope on succeeded, and fails on other
 terminal states. Pages takes `{job_id,collection,page_size?,cursor?,max_pages?}`,
-page_size1..100 default20, max_pages1..10 default10; it waits for success then calls
+page_size 1..100 default 20, max_pages 1..10 default 10; it waits for success then calls
 native job_result until completion or that cap. Result is
 `{pages:[native envelopes],next_cursor,complete}`. A remaining cursor/native partial
-collection returns outer partial/exit3 with retained pages; cursor path for another
+collection returns outer partial/exit 3 with retained pages; cursor path for another
 step is `rows#/next_cursor`. Native evidence requests can reference bootstrap
 `boot#/captures/0/owners/0/owner_handle` and a known evidence ID; they never refetch.
 
 Session data is `{session_only:true,steps:[{id,tool,result}],completeness}`. Native
 errors stop with safe E_OPERATION; malformed inputs use E_USAGE. Overall deadline
-(default30s,1..120s) uses E_TIMEOUT and cleanup. Returned job/catalog/capture/owner/
+(default 30s, 1..120s) uses E_TIMEOUT and cleanup. Returned job/catalog/capture/owner/
 cursor handles expire at the end of this invocation: they cannot be used by another
 CLI process. Plan submit/poll/pages/evidence in the same request. Durable maintenance
 job IDs use a different namespace. For an interactive client retaining handles,
@@ -622,7 +622,7 @@ use one MCP stdio session instead of separate `tools call` commands.
 Existing nine root commands preserve legacy defaults. Replace human-text parsing
 with root `--output-format json`, inspect completeness and exits, and retain native
 portable records for exact money/variants/evidence. Export `--format` selects actual
-artifact formats json,csv,google_shopping,idealo,parquet; Amazon/eBay are validation
+artifact formats json, csv, google_shopping, idealo, parquet; Amazon/eBay are validation
 targets only. Use explicit selected DBs and apply intent where documented. No
 callback/config imports or arbitrary Python function execution is supported;
 Python extension protocols (watch callbacks, advisor/investigator) stay Python APIs.
@@ -652,9 +652,9 @@ metadata in the returned envelope.
 ## Local readiness profiles
 
 `readiness FILE --target google_shopping|schema_org|openai_discovery|acp` always
-emits the versioned report envelope. `--strict` exits3 when the named profile has
+emits the versioned report envelope. `--strict` exits 3 when the named profile has
 blockers or unassessed context; the report remains in `data`. Without strict mode,
-exit0 means that report generation succeeded. It does not mean listing approval.
+exit 0 means that report generation succeeded. It does not mean listing approval.
 
 Google reuses `google-catalog-subset-2026-11-01`. An optional `--context FILE`
 contains `destination`, `country`, `category`, `condition`, boolean `variant`, and
@@ -674,18 +674,18 @@ Schema reports modeled field coverage and separates ProductGroup/variants. ACP
 always reports unsupported protocol assessment, not certification. Source URLs,
 retrieval dates, maturity, scope and unassessed checks are included in every report.
 
-The profile helper accepts at most1000 records/1000 source variant nodes, with
-source variant graph depth64; raw provenance is not traversed as a variant graph.
-Schema coverage assesses at most100 variant nodes/depth8 and reports omissions.
-Individual profile strings cap8192 UTF-8 bytes and escaped JSON reports cap8MiB.
+The profile helper accepts at most 1000 records/1000 source variant nodes, with
+source variant graph depth 64; raw provenance is not traversed as a variant graph.
+Schema coverage assesses at most 100 variant nodes/depth 8 and reports omissions.
+Individual profile strings cap 8192 UTF-8 bytes and escaped JSON reports cap 8MiB.
 Resource overflow is explicit needs_context. Existing catalog-reader limits remain
-separate; CLI input over1000 records is E_USAGE.
+separate; CLI input over 1000 records is E_USAGE.
 
 ## Compact catalog extraction
 
 `extract --compact` emits lossless catalog transport compatible with `analyze-file`,
-`export` and `readiness`. Catalog JSON wire/expanded input caps are32MiB,1million
-nodes,2million lexical tokens,depth64 and1000 products. Native protocol request,
+`export` and `readiness`. Catalog JSON wire/expanded input caps are 32MiB, 1 million
+nodes, 2 million lexical tokens, depth 64 and 1000 products. Native protocol request,
 category-tree and other command-specific budgets remain separate. Source currency
 must be a supported ISO4217 pricing code; no missing/default currency is fabricated.
 Explicit zero remains an observed amount with destination eligibility diagnostics.
@@ -697,6 +697,6 @@ hash presented as a manufacturer identifier. Idealo keeps its SKU identity path.
 
 
 Unknown variant stock is serialized as `null`; known availability remains boolean.
-The Variant constructor still defaults toTrue for compatibility,which does not
+The Variant constructor still defaults to True for compatibility, which does not
 make an absent source observation factual. Consumers of new nullable records must
 support unknown availability; text placeholders remain invalid.
