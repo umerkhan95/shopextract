@@ -28,7 +28,7 @@ from .._structured_html import extract_structured_products, StructuredHTMLResult
 from .._product_admission import has_product_evidence, crawl_document_allowed
 
 from ._browser import (
-    arun_each_isolated,
+    iter_each_isolated,
     DEFAULT_HEADERS,
     StealthLevel,
     get_browser_config,
@@ -143,11 +143,10 @@ class UnifiedCrawlExtractor:
                     scan_full_page=True,
                     proxy_config=proxy.crawl4ai_config,
                 )
-                results = await arun_each_isolated(
+                async for url, result in iter_each_isolated(
                     urls, browser_config=browser_config, run_config=crawl_config,
                     stealth_level=self._stealth_level,
-                )
-                for url, result in zip(urls, results):
+                ):
                     if result is None:
                         error = f"Browser crawl failed: {url}"
                         continue

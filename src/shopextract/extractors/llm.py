@@ -16,7 +16,7 @@ from crawl4ai.extraction_strategy import LLMExtractionStrategy
 from .._models import ExtractorResult
 from .._capture import capture
 from ._browser import (
-    arun_each_isolated,
+    iter_each_isolated,
     PruningContentFilter,
     StealthLevel,
     get_browser_config,
@@ -214,11 +214,10 @@ class LLMExtractor:
                     markdown_generator=self._create_markdown_generator(),
                     proxy_config=proxy.crawl4ai_config,
                 )
-                results = await arun_each_isolated(
+                async for _url, result in iter_each_isolated(
                     urls, browser_config=browser_config, run_config=crawler_config,
                     stealth_level=self.stealth_level,
-                )
-                for result in results:
+                ):
                     if result is None or not result.success or not result.extracted_content:
                         continue
                     try:

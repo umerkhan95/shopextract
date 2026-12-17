@@ -1,4 +1,5 @@
 """#168: a browser batch must not carry one URL's cookies to another."""
+import asyncio
 import http.server
 import threading
 
@@ -6,7 +7,7 @@ import pytest
 
 from shopextract._url_safety import ValidatingProxy
 from shopextract.extractors._browser import (
-    StealthLevel, arun_each_isolated, get_browser_config, get_crawl_config,
+    StealthLevel, iter_each_isolated, get_browser_config, get_crawl_config,
 )
 
 
@@ -40,27 +41,90 @@ async def test_each_url_gets_its_own_browser(cookie_server, monkeypatch):
     level = StealthLevel.STANDARD
     urls = [f"http://127.0.0.1:{port}/a", f"http://127.0.0.1:{port}/b"]
     async with ValidatingProxy() as proxy:
-        results = await arun_each_isolated(
+        results = [item async for item in iter_each_isolated(
             urls, browser_config=get_browser_config(level),
             run_config=get_crawl_config(stealth_level=level, proxy_config=proxy.crawl4ai_config),
-            stealth_level=level, concurrency=1)
-    assert [r is not None for r in results] == [True, True]
+            stealth_level=level, concurrency=1)]
+    assert [r is not None for _, r in results] == [True, True]
     by_path = dict(seen)
     assert "cur=USD" not in by_path["/b"], by_path
 
 
-async def test_failed_browser_yields_none_and_keeps_order(monkeypatch):
-    import shopextract.extractors._browser as browser
+class FakeCrawler:
+    """Counts live browsers; every crawl takes a moment so overlap is visible."""
+    live = peak = started = closed = 0
+    fail = ()
 
-    class Boom:
-        def __init__(self, **kw): pass
-        async def __aenter__(self): raise RuntimeError("no browser")
-        async def __aexit__(self, *a): return False
-    monkeypatch.setattr(browser, "AsyncWebCrawler", Boom)
+    def __init__(self, **kw):
+        pass
+
+    async def __aenter__(self):
+        type(self).live += 1
+        type(self).started += 1
+        type(self).peak = max(type(self).peak, type(self).live)
+        return self
+
+    async def __aexit__(self, *a):
+        type(self).live -= 1
+        type(self).closed += 1
+        return False
+
+    async def arun(self, url, config):
+        await asyncio.sleep(0.01)
+        if url in type(self).fail:
+            raise RuntimeError("no page")
+        return url
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    import shopextract.extractors._browser as browser
+    FakeCrawler.live = FakeCrawler.peak = FakeCrawler.started = FakeCrawler.closed = 0
+    FakeCrawler.fail = ()
+    monkeypatch.setattr(browser, "AsyncWebCrawler", FakeCrawler)
+    monkeypatch.setattr(browser, "get_crawler_strategy", lambda *a: None)
+    return FakeCrawler
+
+
+def _run(urls, **kw):
     level = StealthLevel.STANDARD
-    out = await arun_each_isolated(["http://x/1", "http://x/2"], browser_config=get_browser_config(level),
-                                   run_config=None, stealth_level=level)
-    assert out == [None, None]
+    return iter_each_isolated(urls, browser_config=None, run_config=None, stealth_level=level, **kw)
+
+
+async def test_failed_browser_yields_none_and_the_rest_continue(fake):
+    fake.fail = ("u1",)
+    async def collect():
+        return dict([item async for item in _run(["u0", "u1", "u2"], concurrency=2)])
+    out = await asyncio.wait_for(collect(), timeout=5)  # a dead worker would hang the consumer
+    assert out == {"u0": "u0", "u1": None, "u2": "u2"}
+
+
+async def test_never_more_live_browsers_than_the_limit(fake):
+    out = [item async for item in _run([f"u{i}" for i in range(20)], concurrency=3)]
+    assert len(out) == 20
+    assert fake.peak <= 3
+    assert fake.live == 0 and fake.started == fake.closed == 20
+
+
+async def test_slow_consumer_stops_new_crawls(fake):
+    """Backpressure: unconsumed results cap how many pages exist at once."""
+    gen = _run([f"u{i}" for i in range(50)], concurrency=2)
+    await gen.__anext__()
+    await asyncio.sleep(0.3)  # consumer idle; workers must stall, not run ahead
+    assert fake.started <= 2 + 2 + 1
+    await gen.aclose()
+
+
+async def test_early_exit_closes_every_browser(fake):
+    async for _ in _run([f"u{i}" for i in range(50)], concurrency=3):
+        break
+    await asyncio.sleep(0.05)
+    assert fake.live == 0
+    assert fake.started == fake.closed
+    assert fake.started < 50
+    # No worker task may outlive the generator (a worker parked on a full queue would).
+    leftover = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    assert leftover == []
 
 
 async def test_control_one_shared_browser_does_leak(cookie_server, monkeypatch):
