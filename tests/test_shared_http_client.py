@@ -63,30 +63,73 @@ async def test_batch_builds_one_fetch_client_and_closes_it(wire):
     assert fetch_clients[0].headers["user-agent"]
 
 
-async def test_hosts_do_not_share_cookies(wire):
-    await run(urls(6, HOSTS))
+async def test_cookie_set_by_one_url_is_not_sent_for_another(wire):
+    """#161: every page sets a cookie, so any fetch order would show a leak."""
+    result = await run(urls(20, HOSTS))
+    assert len(result.products) == 20
     assert wire["cookies"]
-    for host, cookie in wire["cookies"]:
-        assert not cookie or all("sid=" + other not in cookie for other in HOSTS if other != host)
-    # #155: a host gets back its own cookie, and only its own.
-    assert any(cookie == "sid=" + host for host, cookie in wire["cookies"])
+    assert [cookie for _, cookie in wire["cookies"] if cookie] == []
 
 
-async def test_cookie_set_during_redirect_chain_reaches_next_hop(monkeypatch):
-    def handler(request):
-        n = request.url.path.rsplit("/", 1)[-1]
-        if request.url.path.startswith("/p/") or "consent=1" not in (request.headers.get("cookie") or ""):
-            if request.url.path.startswith("/p/"):
-                return httpx.Response(302, headers={"location": "/ok/" + n,
-                                                    "set-cookie": "consent=1; Path=/"})
-            return httpx.Response(302, headers={"location": "/p/" + n})
-        return httpx.Response(200, text=page(int(n)))
-
+def _patched(monkeypatch, handler):
     monkeypatch.setattr(safety, "async_client",
                         lambda **kw: _real(wire_transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setattr("shopextract._extract.browser_allowed", lambda: False)
+
+
+async def test_cookie_set_during_redirect_chain_reaches_next_hop(monkeypatch):
+    """#154: a cookie-gated redirect still loads; #162: loop shape /p -> /p2 -> /p."""
+    first_hops = []
+
+    def handler(request):
+        n = request.url.path.rsplit("/", 1)[-1]
+        cookie = request.headers.get("cookie") or ""
+        if request.url.path.startswith("/p/"):
+            first_hops.append(request.headers.get("cookie"))
+            if "consent=1" in cookie:
+                return httpx.Response(200, text=page(int(n)))
+            return httpx.Response(302, headers={"location": "/q/" + n,
+                                                "set-cookie": "consent=1; Path=/"})
+        return httpx.Response(302, headers={"location": "/p/" + n})
+
+    _patched(monkeypatch, handler)
     result = await run(urls(3))
     assert len(result.products) == 3
+    assert first_hops.count(None) == 3  # no URL starts with a cookie (#161)
+    assert first_hops.count("consent=1") == 3  # the loop's return hop carries it
+
+
+async def test_cookie_from_host_a_redirect_is_not_sent_to_host_b(monkeypatch):
+    """#169: the cross-host check that can fail."""
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers.get("cookie")))
+        if request.url.host == HOSTS[0]:
+            return httpx.Response(302, headers={"location": "https://%s/ok/1" % HOSTS[1],
+                                                "set-cookie": "sid=a; Path=/"})
+        return httpx.Response(200, text=page(1))
+
+    _patched(monkeypatch, handler)
+    result = await run(["https://%s/p/1" % HOSTS[0], "https://%s/p/2" % HOSTS[0]])
+    assert result.products
+    assert (HOSTS[1], None) in seen
+    assert all(cookie is None for host, cookie in seen if host == HOSTS[1])
+
+
+async def test_redirect_to_private_address_is_blocked_with_default_jar(monkeypatch):
+    """#162: the per-fetch jar must not bypass the guarded transport."""
+    reached = []
+
+    def handler(request):
+        reached.append(request.url.host)
+        return httpx.Response(302, headers={"location": "http://10.0.0.5/admin",
+                                            "set-cookie": "a=b; Path=/"})
+
+    _patched(monkeypatch, handler)
+    ex = UnifiedCrawlExtractor(http_client=safety.async_client(follow_redirects=True))
+    assert await ex._fetch_html_httpx("https://%s/p/1" % HOSTS[0]) is None
+    assert "10.0.0.5" not in reached
 
 
 async def test_one_url_failing_keeps_the_rest_and_closes_client_after_batch(wire, monkeypatch):
@@ -97,6 +140,7 @@ async def test_one_url_failing_keeps_the_rest_and_closes_client_after_batch(wire
 
     monkeypatch.setattr(safety, "async_client", lambda **kw: wire["clients"].append(
         c := _real(wire_transport=httpx.MockTransport(handler), **kw)) or c)
+    monkeypatch.setattr("shopextract._extract.browser_allowed", lambda: False)
     result = await run(urls(8))
     assert len(result.products) == 7
     fetch_clients = [c for c in wire["clients"] if c.follow_redirects]
