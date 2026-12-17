@@ -52,14 +52,16 @@ def crawl_boundary(monkeypatch):
     """Only crawler/config boundaries replaced: real single/batch/parsing execute."""
     import shopextract.extractors.unified as module
     results=[]
+    calls=[]
     class Crawler:
         def __init__(self,**kw): pass
         async def __aenter__(self): return self
         async def __aexit__(self,*a): pass
-        async def arun(self,**kw): return results[0]
-        async def arun_many(self,**kw): return results
+        async def arun(self,**kw):
+            calls.append(kw)
+            return results[min(len(calls)-1,len(results)-1)]
     monkeypatch.setitem(sys.modules,'crawl4ai',SimpleNamespace(AsyncWebCrawler=Crawler,ProxyConfig=lambda **kw:SimpleNamespace(**kw)))
-    monkeypatch.setitem(sys.modules,'crawl4ai.async_dispatcher',SimpleNamespace(MemoryAdaptiveDispatcher=lambda **kw:None))
+    monkeypatch.setattr('shopextract.extractors._browser.AsyncWebCrawler',Crawler)
     for name in ('get_browser_config','get_crawl_config','get_crawler_strategy'):
         monkeypatch.setattr(module,name,lambda *a,**k:None)
     return results

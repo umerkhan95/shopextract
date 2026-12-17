@@ -8,10 +8,11 @@ Provides three anti-bot tiers:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from enum import Enum
 
-from crawl4ai import BrowserConfig, CacheMode, CrawlerRunConfig, UndetectedAdapter
+from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig, UndetectedAdapter
 from crawl4ai.async_crawler_strategy import AsyncPlaywrightCrawlerStrategy
 
 try:
@@ -177,6 +178,34 @@ def get_crawler_strategy(
         browser_config=browser_config,
         browser_adapter=adapter,
     )
+
+
+ISOLATED_CONCURRENCY = 3
+
+
+async def arun_each_isolated(urls, *, browser_config, run_config, stealth_level,
+                             concurrency=ISOLATED_CONCURRENCY):
+    """Crawl every URL in its own browser so cookies set by one page never reach another.
+
+    crawl4ai's arun_many shares one browser context across a batch (#168; no
+    option isolates it in 0.9.5). Returns one result per URL in input order;
+    a URL whose browser fails to start or crawl yields None.
+    """
+    gate = asyncio.Semaphore(max(1, concurrency))
+
+    async def one(url):
+        async with gate:
+            try:
+                async with AsyncWebCrawler(
+                    config=browser_config,
+                    crawler_strategy=get_crawler_strategy(stealth_level, browser_config),
+                ) as crawler:
+                    return await crawler.arun(url=url, config=run_config)
+            except Exception as error:
+                logger.debug("Isolated browser crawl failed for %s: %s", url, error)
+                return None
+
+    return await asyncio.gather(*(one(url) for url in urls))
 
 
 def get_crawl_config(
