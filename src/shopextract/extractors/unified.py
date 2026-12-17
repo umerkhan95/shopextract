@@ -28,6 +28,7 @@ from .._structured_html import extract_structured_products, StructuredHTMLResult
 from .._product_admission import has_product_evidence, crawl_document_allowed
 
 from ._browser import (
+    iter_each_isolated,
     DEFAULT_HEADERS,
     StealthLevel,
     get_browser_config,
@@ -122,20 +123,14 @@ class UnifiedCrawlExtractor:
         return empty()
 
     async def extract_batch(self, urls: list[str]) -> ExtractorResult:
-        """Extract from multiple URLs using a single browser via arun_many()."""
+        """Extract from multiple URLs using a one isolated browser per URL (#168)."""
         if not urls:
             return ExtractorResult(products=[])
 
         from .._execution import record_progress_rows
-        from crawl4ai import AsyncWebCrawler
-        from crawl4ai.async_dispatcher import MemoryAdaptiveDispatcher
 
         for url in urls:
             await validate_url_target(url, allow_private=operator_allows_private_urls())
-        dispatcher = MemoryAdaptiveDispatcher(
-            max_session_permit=5,
-            memory_threshold_percent=70.0,
-        )
 
         all_products: list[dict] = []
         error: str | None = None
@@ -148,24 +143,24 @@ class UnifiedCrawlExtractor:
                     scan_full_page=True,
                     proxy_config=proxy.crawl4ai_config,
                 )
-                crawler_strategy = get_crawler_strategy(self._stealth_level, browser_config)
-                async with AsyncWebCrawler(
-                    config=browser_config,
-                    crawler_strategy=crawler_strategy,
-                ) as crawler:
-                    results = await crawler.arun_many(urls=urls, config=crawl_config, dispatcher=dispatcher)
-                    for result in results:
-                        if not crawl_document_allowed(result):
-                            error = "Browser document failed HTTP/product admission"
-                            continue
-                        parsed = self._extract_from_crawl_result(result, result.url,include_diagnostics=True)
-                        products=parsed.products
-                        if products:record_progress_rows(products,result.url)
-                        issues=coverage_issues(parsed.diagnostics)
-                        if issues:error=_causes(parsed.diagnostics)
-                        if not products:
-                            error = f"{_causes(parsed.diagnostics) or 'Browser document has no admitted product evidence'}: {result.url}"
-                        all_products.extend(products)
+                async for url, result in iter_each_isolated(
+                    urls, browser_config=browser_config, run_config=crawl_config,
+                    stealth_level=self._stealth_level,
+                ):
+                    if result is None:
+                        error = f"Browser crawl failed: {url}"
+                        continue
+                    if not crawl_document_allowed(result):
+                        error = "Browser document failed HTTP/product admission"
+                        continue
+                    parsed = self._extract_from_crawl_result(result, result.url,include_diagnostics=True)
+                    products=parsed.products
+                    if products:record_progress_rows(products,result.url)
+                    issues=coverage_issues(parsed.diagnostics)
+                    if issues:error=_causes(parsed.diagnostics)
+                    if not products:
+                        error = f"{_causes(parsed.diagnostics) or 'Browser document has no admitted product evidence'}: {result.url}"
+                    all_products.extend(products)
         except Exception as e:
             logger.exception("Batch unified crawl failed: %s", e)
             error = str(e)
@@ -183,7 +178,7 @@ class UnifiedCrawlExtractor:
             try:
                 await validate_client_url(url, client)
                 try:
-                    response = await client.get(url)
+                    response = await self._get_with_own_cookies(client, url)
                 except UnsafeURLTarget as exc:
                     # The guarded transport rejected a redirect hop.
                     logger.debug("httpx redirect rejected for %s: %s", url, exc)
@@ -210,6 +205,23 @@ class UnifiedCrawlExtractor:
         except httpx.RequestError as e:
             logger.debug("httpx request error for %s: %s", url, e)
             return None
+
+    @staticmethod
+    async def _get_with_own_cookies(client: httpx.AsyncClient, url: str) -> httpx.Response:
+        """GET whose redirect cookies live for this fetch only (#154, #161)."""
+        jar = httpx.Cookies()
+        response = await client.get(url, follow_redirects=False)
+        hops = 0
+        while client.follow_redirects and response.next_request is not None:
+            hops += 1
+            if hops > client.max_redirects:
+                raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.",
+                                             request=response.next_request)
+            jar.extract_cookies(response)
+            request = response.next_request
+            jar.set_cookie_header(request)
+            response = await client.send(request, follow_redirects=False)
+        return response
 
     @staticmethod
     def _extract_structured_from_html(html: str, url: str, *, include_categories=False) -> list[dict]:

@@ -11,12 +11,12 @@ from crawl4ai import (
     DefaultMarkdownGenerator,
     LLMConfig,
 )
-from crawl4ai.async_dispatcher import MemoryAdaptiveDispatcher
 from crawl4ai.extraction_strategy import LLMExtractionStrategy
 
 from .._models import ExtractorResult
 from .._capture import capture
 from ._browser import (
+    iter_each_isolated,
     PruningContentFilter,
     StealthLevel,
     get_browser_config,
@@ -202,10 +202,6 @@ class LLMExtractor:
             await validate_url_target(url, allow_private=operator_allows_private_urls())
 
         strategy = self._create_strategy()
-        dispatcher = MemoryAdaptiveDispatcher(
-            max_session_permit=5,
-            memory_threshold_percent=70.0,
-        )
 
         all_products = []
         error: str | None = None
@@ -218,31 +214,26 @@ class LLMExtractor:
                     markdown_generator=self._create_markdown_generator(),
                     proxy_config=proxy.crawl4ai_config,
                 )
-                crawler_strategy = get_crawler_strategy(self.stealth_level, browser_config)
-                async with AsyncWebCrawler(
-                    config=browser_config,
-                    crawler_strategy=crawler_strategy,
-                ) as crawler:
-                    results = await crawler.arun_many(
-                        urls=urls, config=crawler_config, dispatcher=dispatcher,
-                    )
-                    for result in results:
-                        if not result.success or not result.extracted_content:
-                            continue
-                        try:
-                            extracted = json.loads(result.extracted_content)
-                            if isinstance(extracted, dict):
-                                url_products = [extracted] if extracted.get("title") else []
-                            elif isinstance(extracted, list):
-                                url_products = [p for p in extracted if isinstance(p, dict) and p.get("title")]
-                            else:
-                                url_products = []
-                            url_products = self._merge_chunk_products(url_products)
-                            for product in url_products:
-                                capture(product, result.url, "llm", source={})
-                            all_products.extend(url_products)
-                        except json.JSONDecodeError as e:
-                            logger.debug("Failed to parse LLM extracted content for %s: %s", result.url, e)
+                async for _url, result in iter_each_isolated(
+                    urls, browser_config=browser_config, run_config=crawler_config,
+                    stealth_level=self.stealth_level,
+                ):
+                    if result is None or not result.success or not result.extracted_content:
+                        continue
+                    try:
+                        extracted = json.loads(result.extracted_content)
+                        if isinstance(extracted, dict):
+                            url_products = [extracted] if extracted.get("title") else []
+                        elif isinstance(extracted, list):
+                            url_products = [p for p in extracted if isinstance(p, dict) and p.get("title")]
+                        else:
+                            url_products = []
+                        url_products = self._merge_chunk_products(url_products)
+                        for product in url_products:
+                            capture(product, result.url, "llm", source={})
+                        all_products.extend(url_products)
+                    except json.JSONDecodeError as e:
+                        logger.debug("Failed to parse LLM extracted content for %s: %s", result.url, e)
         except Exception as e:
             logger.exception("Batch LLM extraction failed: %s", e)
             error = str(e)

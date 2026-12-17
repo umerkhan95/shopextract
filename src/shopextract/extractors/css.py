@@ -7,13 +7,13 @@ import logging
 
 from bs4 import BeautifulSoup
 from crawl4ai import AsyncWebCrawler
-from crawl4ai.async_dispatcher import MemoryAdaptiveDispatcher
 from crawl4ai.extraction_strategy import JsonCssExtractionStrategy
 
 from .._models import ExtractorResult
 from .._capture import capture
 from .._url_safety import ValidatingProxy, operator_allows_private_urls, validate_url_target
 from ._browser import (
+    iter_each_isolated,
     StealthLevel,
     get_browser_config,
     get_crawl_config,
@@ -89,7 +89,7 @@ class CSSExtractor:
         return ExtractorResult(products=[], complete=False, error="All stealth levels exhausted")
 
     async def extract_batch(self, urls: list[str]) -> ExtractorResult:
-        """Extract from multiple URLs using a single browser instance."""
+        """Extract from multiple URLs, one isolated browser per URL (#168)."""
         if not urls:
             return ExtractorResult(products=[])
 
@@ -97,10 +97,6 @@ class CSSExtractor:
             await validate_url_target(url, allow_private=operator_allows_private_urls())
 
         extraction_strategy = JsonCssExtractionStrategy(self.schema, verbose=False)
-        dispatcher = MemoryAdaptiveDispatcher(
-            max_session_permit=5,
-            memory_threshold_percent=70.0,
-        )
 
         all_products = []
         error: str | None = None
@@ -112,19 +108,16 @@ class CSSExtractor:
                     extraction_strategy=extraction_strategy,
                     proxy_config=proxy.crawl4ai_config,
                 )
-                crawler_strategy = get_crawler_strategy(self.stealth_level, browser_config)
-                async with AsyncWebCrawler(
-                    config=browser_config,
-                    crawler_strategy=crawler_strategy,
-                ) as crawler:
-                    results = await crawler.arun_many(urls=urls, config=crawler_config, dispatcher=dispatcher)
-                    for result in results:
-                        if not result.success or not result.extracted_content:
-                            continue
-                        try:
-                            all_products.extend(self._parse_extracted_content(result.url, result))
-                        except json.JSONDecodeError as e:
-                            logger.debug("Failed to parse extracted content for %s: %s", result.url, e)
+                async for url, result in iter_each_isolated(
+                    urls, browser_config=browser_config, run_config=crawler_config,
+                    stealth_level=self.stealth_level,
+                ):
+                    if result is None or not result.success or not result.extracted_content:
+                        continue
+                    try:
+                        all_products.extend(self._parse_extracted_content(result.url, result))
+                    except json.JSONDecodeError as e:
+                        logger.debug("Failed to parse extracted content for %s: %s", result.url, e)
         except Exception as e:
             logger.exception("Batch CSS extraction failed: %s", e)
             error = str(e)

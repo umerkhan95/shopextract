@@ -8,10 +8,11 @@ Provides three anti-bot tiers:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from enum import Enum
 
-from crawl4ai import BrowserConfig, CacheMode, CrawlerRunConfig, UndetectedAdapter
+from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig, UndetectedAdapter
 from crawl4ai.async_crawler_strategy import AsyncPlaywrightCrawlerStrategy
 
 try:
@@ -177,6 +178,54 @@ def get_crawler_strategy(
         browser_config=browser_config,
         browser_adapter=adapter,
     )
+
+
+ISOLATED_CONCURRENCY = 3
+
+
+async def iter_each_isolated(urls, *, browser_config, run_config, stealth_level,
+                             concurrency=ISOLATED_CONCURRENCY):
+    """Yield (url, result) as each URL finishes, one browser per URL.
+
+    crawl4ai's arun_many shares one browser context across a batch (#168; no
+    option isolates it in 0.9.5), so cookies set by one page reach the next.
+    Memory is bounded: at most `concurrency` live tasks and browsers, and at
+    most `concurrency` finished results waiting for the consumer. The caller
+    must process and drop each result instead of collecting them. Results
+    arrive in completion order; a URL whose browser fails yields None.
+    """
+    urls = list(urls)
+    todo = asyncio.Queue()
+    for url in urls:
+        todo.put_nowait(url)
+    width = max(1, min(concurrency, len(urls)))
+    finished = asyncio.Queue(maxsize=width)
+
+    async def worker():
+        while True:
+            try:
+                url = todo.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            try:
+                async with AsyncWebCrawler(
+                    config=browser_config,
+                    crawler_strategy=get_crawler_strategy(stealth_level, browser_config),
+                ) as crawler:
+                    result = await crawler.arun(url=url, config=run_config)
+            except Exception as error:
+                logger.debug("Isolated browser crawl failed for %s: %s", url, error)
+                result = None
+            await finished.put((url, result))
+
+    workers = [asyncio.create_task(worker()) for _ in range(width)]
+    try:
+        for _ in urls:
+            yield await finished.get()
+    finally:
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
 
 
 def get_crawl_config(

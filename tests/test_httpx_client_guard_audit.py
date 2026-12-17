@@ -92,12 +92,66 @@ async def test_transport_lease_rejects_private_resolution():
 
 async def test_woo_tree_rejects_private_resolution():
     # woo_tree.py:465 with a caller wire_transport: per-request validation still runs.
-    wire = []
+    wire, resolved = [], []
 
     async def private(host, context):
+        resolved.append(host)
         return [PRIVATE]
     tree = await fetch_woocommerce_category_tree(
         CategoryScope(Platform.WOOCOMMERCE, 'https://fixture.invalid'),
         limits=WooTreeLimits(requests=1), resolver=private,
         wire_transport=httpx.MockTransport(lambda r: wire.append(r) or httpx.Response(200, json=[])))
-    assert wire == [] and tree.outcome != 'complete'
+    # Only the guard can produce these: a budget stop or transport error would not
+    # call the resolver and would not name the URL as unsafe (#158).
+    assert wire == []
+    assert resolved
+    assert 'unsafe_url' in tree.reasons or any(a.error == 'unsafe_url' for a in tree.attempts)
+
+
+async def test_woo_tree_with_caller_transport_revalidates_every_request():
+    # #159: a caller wire_transport skips socket pinning (the comment at woo_tree.py:465),
+    # so DNS rebinding is stopped only by per-request validation. Public first, private
+    # afterwards: the second request must never reach the wire.
+    wire, calls = [], []
+    rows = [{'id': 1, 'name': 'A', 'slug': 'a', 'parent': 0, 'count': 1}]
+    tree = await fetch_woocommerce_category_tree(
+        CategoryScope(Platform.WOOCOMMERCE, 'https://fixture.invalid'),
+        limits=WooTreeLimits(requests=5, per_page=1), resolver=rebinding_resolver(calls),
+        wire_transport=httpx.MockTransport(lambda r: wire.append(r) or httpx.Response(
+            200, json=rows, headers={'x-wp-total': '3', 'x-wp-totalpages': '3'})))
+    assert len(wire) == 1
+    assert len(calls) >= 2
+    assert tree.outcome != 'complete'
+
+
+def _release():
+    from shopextract.taxonomies.shopify.contracts import ShopifyReleaseSource
+    return ShopifyReleaseSource('2025-01', 'a' * 40, 'b' * 64, 'c' * 64, 'd' * 64)
+
+
+async def test_taxonomy_download_refuses_redirect_to_unlisted_host(monkeypatch, tmp_path):
+    # #157: download.py has no resolver check by design (hostname allowlist + manual
+    # redirects + pinned sha256). Show the allowlist itself, not source text.
+    from shopextract.taxonomies.shopify.contracts import TaxonomyIntegrityError
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.host)
+        return httpx.Response(302, headers={'location': 'https://evil.example/taxonomy.en.json.gz'})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(download_module.httpx, 'AsyncClient',
+        lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    with pytest.raises(TaxonomyIntegrityError):
+        await download_module.download_shopify_taxonomy_release(_release(), staging_root=tmp_path)
+    assert seen == ['github.com']
+
+
+async def test_taxonomy_download_rejects_hash_mismatch(monkeypatch, tmp_path):
+    # #157: the last guard. Bytes from an allowed host with the wrong digest are not kept.
+    from shopextract.taxonomies.shopify.contracts import TaxonomyIntegrityError
+    original = httpx.AsyncClient
+    monkeypatch.setattr(download_module.httpx, 'AsyncClient',
+        lambda **kw: original(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'x')), **kw))
+    with pytest.raises(TaxonomyIntegrityError):
+        await download_module.download_shopify_taxonomy_release(_release(), staging_root=tmp_path)
+    assert list(tmp_path.iterdir()) == []
